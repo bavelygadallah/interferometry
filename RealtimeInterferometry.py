@@ -1,0 +1,337 @@
+# -*- coding: utf-8 -*-
+#
+# This file is part of the RealtimeInterferometry project
+#
+#
+#
+# Distributed under the terms of the GPL license.
+# See LICENSE.txt for more info.
+
+"""
+Realtime Interferometry Analysis
+
+Computational Server for realime interferometry. Listens to probe-camera, runs the InterferometryModel and pushes the resulting phase maps and 1D plots to clients.
+"""
+
+# PROTECTED REGION ID(RealtimeInterferometry.system_imports) ENABLED START #
+# PROTECTED REGION END #    //  RealtimeInterferometry.system_imports
+
+# PyTango imports
+import tango
+from tango import DebugIt
+from tango.server import run, Device, attribute, command, device_property
+from tango import DevState, AttrWriteType
+from tango import AttrQuality, DispLevel
+from tango import PipeWriteType
+from ArchivingDevice import ArchivingDevice
+import sys
+sys.path.insert(0, r'Y:/project/atlas-user/tango-tools/RealtimeInterferometry/')
+# Additional import
+import helpers as hp
+from model import InterferometryModel
+import numpy as np
+
+# PROTECTED REGION ID(RealtimeInterferometry.additionnal_import) ENABLED START #
+# PROTECTED REGION END #    //  RealtimeInterferometry.additionnal_import
+
+__all__ = ["RealtimeInterferometry", "main"]
+
+
+class RealtimeInterferometry(ArchivingDevice):
+    """
+    Computational Server for realime interferometry. Listens to probe-camera, runs the InterferometryModel and pushes the resulting phase maps and 1D plots to clients.
+
+    **Properties:**
+
+    - Device Property
+        CameraToSubscribe
+            - Type:'str'
+    """
+    # PROTECTED REGION ID(RealtimeInterferometry.class_variable) ENABLED START #
+    # PROTECTED REGION END #    //  RealtimeInterferometry.class_variable
+
+    # -----------------
+    # Device Properties
+    # -----------------
+
+    CameraToSubscribe = device_property(
+        dtype='str',
+        default_value='ettf/camera/probe-interferometer/Image',
+        doc="Which camera should this server subscribe to?"
+    )
+
+    DataFolder = device_property(
+        dtype='str',
+        default_value='Y:\\project\\atlas-user\\tango-tools\\RealtimeInterferometry\\data\\',
+        doc="Path to load the initial background images from."
+    )
+
+    # ----------
+    # Attributes
+    # ----------
+
+    # 2D Outputs
+    PhaseMap = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
+    AbelROI_Image = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
+    
+    # 1D Outputs
+    Z_Axis = attribute(dtype=('float32',), max_dim_x=4000)
+    Phase_1D = attribute(dtype=('float32',), max_dim_x=4000)
+    Density_1D = attribute(dtype=('float32',), max_dim_x=4000)
+
+    # Inputs
+    CropX = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    CropY = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    CropW = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    CropH = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    LaserLine = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    ChannelHalfWidth = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    AbelMaskX1 = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    AbelMaskX2 = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    FWHM = attribute(dtype='float', access=AttrWriteType.READ_WRITE)
+
+    # ---------------
+    # General methods
+    # ---------------
+
+    def init_device(self):
+        """Initializes the attributes and properties of the RealtimeInterferometry."""
+        # PROTECTED REGION ID(RealtimeInterferometry.init_device) ENABLED START #
+        ArchivingDevice.init_device(self)
+        self.set_change_event("ArchivingLastShotNoSaved", True, False)
+        self.set_state(DevState.INIT)
+
+        # init starting params
+        self._crop_x, self._crop_y = 0, 0
+        self._crop_w, self._crop_h = 1800, 900
+        self._laser_line = 340
+        self._channel_half_width = 120
+        self._abel_mask_x1 = 10
+        self._abel_mask_x2 = 1810
+        self._fwhm = 15.0
+
+        # init internal memory for outputs
+        self.output_data = {
+            'phase_map': np.zeros((10, 10)),
+            'abel_img': np.zeros((10, 10)),
+            'z_axis': np.zeros(10),
+            'phase_1d': np.zeros(10),
+            'density_1d': np.zeros(10)
+        }
+
+        self.model = InterferometryModel()
+        try:
+            bg_images = hp.loadImages_run(self.DataFolder, 3)
+            self._bg_mean_full = hp.MeanImage(bg_images)
+            self._crop_h, self._crop_w = self._bg_mean_full.shape   # default: full frame
+            self._prepare_background()
+            self.info_stream(f"Background images loaded successfully.")
+        except Exception as e:
+            self.error_stream(f"Failed to load background images: {e}")
+
+        # broadcasting outputs
+        for name in ("PhaseMap", "AbelROI_Image", "Phase_1D", "Density_1D", "Z_Axis"):
+            self.set_data_ready_event(name, True)
+
+        # subscribe to the camera
+        try:
+            dev_name, self._attr_name = self.CameraToSubscribe.rsplit("/", 1)
+            self._camera_proxy = tango.DeviceProxy(dev_name)
+
+            self._event_id = self._camera_proxy.subscribe_event(
+                    self._attr_name,
+                    tango.EventType.DATA_READY_EVENT,
+                    self.image_callback
+                )
+            self.info_stream(f"Subscribed to {self.CameraToSubscribe}")
+            self.set_state(DevState.ON)
+        except Exception as ex:
+            self.error_stream(f"Error subscribing to camera: {ex}")
+            self.set_state(DevState.FAULT)
+
+        # PROTECTED REGION END #    //  RealtimeInterferometry.init_device
+
+    def always_executed_hook(self):
+        """Method always executed before any TANGO command is executed."""
+        # PROTECTED REGION ID(RealtimeInterferometry.always_executed_hook) ENABLED START #
+        # PROTECTED REGION END #    //  RealtimeInterferometry.always_executed_hook
+
+    def delete_device(self):
+        """Hook to delete resources allocated in init_device.
+
+        This method allows for any memory or other resources allocated in the
+        init_device method to be released.  This method is called by the device
+        destructor and by the device Init command.
+        """
+        # PROTECTED REGION ID(RealtimeInterferometry.delete_device) ENABLED START #
+        if getattr(self, "_event_id", None) is not None:
+            try:
+                self._camera_proxy.unsubscribe_event(self._event_id)
+            except Exception:
+                pass
+            self._event_id = None
+        # PROTECTED REGION END #    //  RealtimeInterferometry.delete_device
+
+    def _prepare_background(self):
+        self.model.prepare_background(self._crop(self._bg_mean_full))
+
+    def _crop(self, img):
+        return img[self._crop_y:self._crop_y + self._crop_h,
+                   self._crop_x:self._crop_x + self._crop_w]
+
+    # --------
+    # Commands
+    # --------
+    @DebugIt
+    def image_callback(self, evt):
+        """ Triggered when camera has a new image """
+        if evt.err:
+            self.error_stream(f"Camera event error: {evt.err}")
+            return
+        
+        try:
+            img_data = self._camera_proxy.read_attribute(self._attr_name).value
+            # debugging for now.. TODO: Remove later
+            print(f"\n--- NEW IMAGE EVENT RECEIVED ---")
+            print(f"Data Type: {type(img_data)}")
+            if isinstance(img_data, np.ndarray):
+                print(f"Array Dimensions: {img_data.ndim}D")
+                print(f"Array Shape: {img_data.shape}")
+            else:
+                print("EEEEERRRRORRRR: Data is not a numpy array!")
+            print(f"--------------------------------\n")
+        
+            if not isinstance(img_data, np.ndarray) or img_data.ndim != 2:
+                return
+
+            self.model.calculate_phase_map(self._crop(img_data), self._fwhm)
+
+            outputs = self.model.calculate_plots(
+                laser_line=self._laser_line,
+                channel_half_width=self._channel_half_width,
+                abel_mask_x1=self._abel_mask_x1,
+                abel_mask_x2=self._abel_mask_x2
+            )
+            
+            if outputs is None:
+                return
+            
+            self.shot_counter = self._camera_proxy.read_attribute('ArchivingShotNo').value
+
+            self.output_data['phase_map'] = outputs['untilted_subtraction_data']
+            self.output_data['abel_img'] = outputs['masked_untilted_subtraction_data']
+            self.output_data['z_axis'] = outputs['z']
+            self.output_data['phase_1d'] = outputs['phase_1d']
+            self.output_data['density_1d'] = outputs['density_1d']
+
+            # push outputs to network
+            self.push_data_ready_event('PhaseMap', self.shot_counter)
+            self.push_data_ready_event('AbelROI_Image', self.shot_counter)
+            self.push_data_ready_event('Z_Axis', self.shot_counter)
+            self.push_data_ready_event('Phase_1D', self.shot_counter)
+            self.push_data_ready_event('Density_1D', self.shot_counter)
+            
+        except Exception as ex:
+            self.error_stream(f"Error in analysis pipeline: {ex}")
+
+    # ------------------
+    # Attributes methods
+    # ------------------
+
+    # --- Read methods ---
+    # For outputs
+    def read_PhaseMap(self):
+        return self.output_data['phase_map']
+
+    def read_AbelROI_Image(self):
+        return self.output_data['abel_img']
+
+    def read_Z_Axis(self):
+        return self.output_data['z_axis']
+
+    def read_Phase_1D(self):
+        return self.output_data['phase_1d']
+
+    def read_Density_1D(self):
+        return self.output_data['density_1d']
+
+    # For inputs (we specify READ_WRITE in the attribute definition)
+    def read_CropX(self):
+        return self._crop_x
+
+    def read_CropY(self):
+        return self._crop_y
+    
+    def read_CropW(self):
+        return self._crop_w
+
+    def read_CropH(self):
+        return self._crop_h
+
+    def read_LaserLine(self):
+        return self._laser_line
+
+    def read_ChannelHalfWidth(self):
+        return self._channel_half_width
+
+    def read_AbelMaskX1(self):
+        return self._abel_mask_x1
+
+    def read_AbelMaskX2(self):
+        return self._abel_mask_x2
+
+    def read_FWHM(self):
+        return self._fwhm
+
+    # --- Write methods ---
+    def write_CropX(self, value):
+        self._crop_x = value
+        self._prepare_background()  # TODO: But not affecting change?
+
+    def write_CropY(self, value):
+        self._crop_y = value
+        self._prepare_background()
+
+    def write_CropW(self, value):
+        self._crop_w = value
+        self._prepare_background()
+
+    def write_CropH(self, value):
+        self._crop_h = value
+        self._prepare_background()
+
+    def write_LaserLine(self, value):
+        self._laser_line = value
+
+    def write_ChannelHalfWidth(self, value):
+        self._channel_half_width = value
+
+    def write_AbelMaskX1(self, value):
+        self._abel_mask_x1 = value
+
+    def write_AbelMaskX2(self, value):
+        self._abel_mask_x2 = value
+
+    def write_FWHM(self, value):
+        self._fwhm = value
+
+# ----------
+# Run server
+# ----------
+
+# PROTECTED REGION ID(RealtimeInterferometry.custom_code) ENABLED START #
+# PROTECTED REGION END #    //  RealtimeInterferometry.custom_code
+
+
+def main(args=None, **kwargs):
+    """Main function of the RealtimeInterferometry module."""
+    # PROTECTED REGION ID(RealtimeInterferometry.main) ENABLED START #
+    return run((RealtimeInterferometry,), args=args, **kwargs)
+    # PROTECTED REGION END #    //  RealtimeInterferometry.main
+
+# PROTECTED REGION ID(RealtimeInterferometry.custom_functions) ENABLED START #
+# PROTECTED REGION END #    //  RealtimeInterferometry.custom_functions
+
+
+if __name__ == '__main__':
+    main()

@@ -6,7 +6,7 @@ from pyqtgraph.Qt import QtWidgets, QtCore
 import helpers as hp
 from model import InterferometryModel
 
-FOLDER = 'D:/My Drive/DAAD/hiwi/realtime_interferometry_ui/data/'
+FOLDER = 'Y:\\project\\atlas-user\\tango-tools\\RealtimeInterferometry\\data\\'
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
 pg.setConfigOptions(imageAxisOrder='row-major')
