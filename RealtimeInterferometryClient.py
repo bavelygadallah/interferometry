@@ -147,13 +147,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
 # --- Tango Bridge ---
 class TangoReceiver(QtCore.QObject):
     """Bridges the background Tango network thread to the PyQt main GUI thread."""
-    new_data = QtCore.pyqtSignal(dict)
+    data_sig = QtCore.pyqtSignal(dict)
 
-    def __init__(self, camera_address):
+    def __init__(self, device_address):
         super().__init__()
-        self.proxy = tango.DeviceProxy(camera_address)
+        self.proxy = tango.DeviceProxy(device_address)
         
-        # Subscribe to only output as the master trigger, the rest should have the same trigger
+        # Subscribe to only one output as the master trigger, the rest should have the same trigger
         self.event_id = self.proxy.subscribe_event(
             "PhaseMap",
             tango.EventType.DATA_READY_EVENT,
@@ -179,7 +179,7 @@ class TangoReceiver(QtCore.QObject):
         }
         
         # 3. Fire the PyQt signal to the main thread
-        self.new_data.emit(outputs)
+        self.data_sig.emit(outputs)
 
 
 # --- CONTROLLER ---
@@ -193,13 +193,14 @@ class InterferometryController:
         self.proxy = self.tango_bridge.proxy
         
         # Connect the bridge's signal to our UI update function
-        self.tango_bridge.new_data.connect(self.update_plots)
+        self.tango_bridge.data_sig.connect(self.update_plots)
 
         # Connect GUI interactions to Tango Writers
-        self._view.rect_roi.sigRegionChangeFinished.connect(self.write_crop_bounds)
+        self._view.rect_roi.sigRegionChangeFinished.connect(self.crop_bounds_changed)
         self._view.circle_roi.sigRegionChangeFinished.connect(self.write_fwhm)
-        self._view.circle_roi.sigRegionChanged.connect(self.update_fwhm_label)
         self._view.abel_roi.sigRegionChangeFinished.connect(self.write_abel_bounds)
+
+        self._view.circle_roi.sigRegionChanged.connect(self.update_fwhm_label)
         self._view.abel_roi.sigRegionChanged.connect(self.update_center_line)
         self._view.abel_roi.sigRegionChanged.connect(self.update_abel_label)
 
@@ -215,7 +216,7 @@ class InterferometryController:
         ui_fwhm = self._view.circle_roi.size().x() / 2
         self._write("FWHM", float(ui_fwhm))
 
-    def write_crop_bounds(self):
+    def crop_bounds_changed(self):
         rx = max(0, int(self._view.rect_roi.pos().x()))
         ry = max(0, int(self._view.rect_roi.pos().y()))
         rw = int(self._view.rect_roi.size().x())
@@ -227,6 +228,7 @@ class InterferometryController:
         self._write("CropW", rw)
         self._write("CropH", rh)
 
+        # and update background_fft panel
         self.show_background_fft()
 
     def write_abel_bounds(self):
@@ -245,7 +247,8 @@ class InterferometryController:
         self._write("ChannelHalfWidth", ui_channel_half_width)
         self._write("AbelMaskX1", ui_mask_x1)
         self._write("AbelMaskX2", ui_mask_x2)
-    
+
+    # writes to the server with a check
     def _write(self, name, value):
         try:
             self.proxy.write_attribute(name, value)
@@ -253,26 +256,29 @@ class InterferometryController:
             print(f"Writing {name}={value} failed: {e.args[0].desc}")
         
     def _initialize_startup(self):
-        v = self._view
-        # Background image (same as the GUI)
-        v.backg_mean_img.setImage(self.bg_mean_full)
+        # Background image
+        self._view.backg_mean_img.setImage(self.bg_mean_full)
         vmin_bg, vmax_bg = np.min(self.bg_mean_full), 4500
-        v.backg_mean_img.setLevels([vmin_bg, vmax_bg])
-        v.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
+        self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
+        self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
         h, w = self.bg_mean_full.shape
-        v.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
+        self._view.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
 
         # Put the ROIs where the server's current parameters are
-        r = lambda name: self.proxy.read_attribute(name).value
-        v.rect_roi.setPos([r('CropX'), r('CropY')], finish=False)
-        v.rect_roi.setSize([r('CropW'), r('CropH')], finish=False)
-        fwhm = r('FWHM')
-        v.circle_roi.setSize([2 * fwhm, 2 * fwhm], finish=False)
-        ll, chw = r('LaserLine'), r('ChannelHalfWidth')
-        x1, x2 = r('AbelMaskX1'), r('AbelMaskX2')
-        v.abel_roi.setPos([x1, ll - chw], finish=False)
-        v.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
-        v.small_laser_line.setPos(chw)
+        # Initialization depends on server values because gui can open later with server open on background
+        read = lambda name: self.proxy.read_attribute(name).value
+        self._view.rect_roi.setPos([read('CropX'), read('CropY')], finish=False)
+        self._view.rect_roi.setSize([read('CropW'), read('CropH')], finish=False)
+
+        fwhm = read('FWHM')
+        self._view.circle_roi.setSize([2 * fwhm, 2 * fwhm], finish=False)
+        # I set its position below in show_background_fft()
+
+        ll, chw = read('LaserLine'), read('ChannelHalfWidth')
+        x1, x2 = read('AbelMaskX1'), read('AbelMaskX2')
+        self._view.abel_roi.setPos([x1, ll - chw], finish=False)
+        self._view.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
+        self._view.small_laser_line.setPos(chw)
 
         self.show_background_fft()
         self.update_fwhm_label()
@@ -280,49 +286,48 @@ class InterferometryController:
         self.update_abel_label()
     
     def show_background_fft(self):
-        """The display half of the GUI's big_roi_changed (no pipeline run)."""
-        v = self._view
-        rx = max(0, int(v.rect_roi.pos().x()))
-        ry = max(0, int(v.rect_roi.pos().y()))
-        rw = int(v.rect_roi.size().x())
-        rh = int(v.rect_roi.size().y())
+        # get backg bounds from big roi to pass for prepare_backg
+        rx = max(0, int(self._view.rect_roi.pos().x()))
+        ry = max(0, int(self._view.rect_roi.pos().y()))
+        rw = int(self._view.rect_roi.size().x())
+        rh = int(self._view.rect_roi.size().y())
         backg_fft, peaks = self._bg_model.prepare_background(self.bg_mean_full[ry:ry+rh, rx:rx+rw])
 
-        v.backg_fft_img.setImage(backg_fft)
-        lo, hi = np.min(backg_fft), np.max(backg_fft)
-        v.backg_fft_img.setLevels([lo, hi])
-        v.cb_backg_fft.setLevels((lo, hi))
+        # plot details of backgfft
+        self._view.backg_fft_img.setImage(backg_fft)
+        vmin_fft, vmax_fft = np.min(backg_fft), np.max(backg_fft)
+        self._view.backg_fft_img.setLevels([vmin_fft, vmax_fft])
+        self._view.cb_backg_fft.setLevels((vmin_fft, vmax_fft))
         fh, fw = backg_fft.shape
-        v.p_backg_fft.setLimits(xMin=0, xMax=fw, yMin=0, yMax=fh)
+        self._view.p_backg_fft.setLimits(xMin=0, xMax=fw, yMin=0, yMax=fh)
 
         peak_y, peak_x = peaks[0, 0], peaks[0, 1]
-        v.fft_peak_marker.setData([peak_x], [peak_y])
-        radius = v.circle_roi.size().x() / 2
-        v.circle_roi.setPos([peak_x - radius, peak_y - radius], finish=False)
+        self._view.fft_peak_marker.setData([peak_x], [peak_y])
+        radius = self._view.circle_roi.size().x() / 2
+        self._view.circle_roi.setPos([peak_x - radius, peak_y - radius], finish=False)
 
     # --- READING FROM SERVER (Triggered by Signal) ---
     def update_plots(self, outputs):
         # Phase Map
-        v = self._view
         phase_map = outputs['phase_map']
-        v.phase_img.setImage(phase_map)
-        lo, hi = np.nanmin(phase_map), np.nanmax(phase_map)
-        v.phase_img.setLevels([lo, hi])
-        v.cb_phase.setLevels((lo, hi))
-        v.p_phase.setLimits(xMin=0, xMax=phase_map.shape[1], yMin=0, yMax=phase_map.shape[0])
+        self._view.phase_img.setImage(phase_map)
+        vmin_phase, vmax_phase = np.nanmin(phase_map), np.nanmax(phase_map)
+        self._view.phase_img.setLevels([vmin_phase, vmax_phase])
+        self._view.cb_phase.setLevels((vmin_phase, vmax_phase))
+        self._view.p_phase.setLimits(xMin=0, xMax=phase_map.shape[1], yMin=0, yMax=phase_map.shape[0])
         
         # Abel ROI
         abel_img = outputs['abel_img']
-        v.abel_roi_img.setImage(abel_img)
-        lo, hi = np.nanmin(abel_img), np.nanmax(abel_img)
-        v.abel_roi_img.setLevels([lo, hi])
-        v.cb_small.setLevels((lo, hi))
-        v.p_abel_roi.setLimits(xMin=0, xMax=abel_img.shape[1], yMin=0, yMax=abel_img.shape[0])
+        self._view.abel_roi_img.setImage(abel_img)
+        vmin_small, vmax_small = np.nanmin(abel_img), np.nanmax(abel_img)
+        self._view.abel_roi_img.setLevels([vmin_small, vmax_small])
+        self._view.cb_small.setLevels((vmin_small, vmax_small))
+        self._view.p_abel_roi.setLimits(xMin=0, xMax=abel_img.shape[1], yMin=0, yMax=abel_img.shape[0])
         
         # 1D Plots
         z = outputs['z_axis']
-        v.phase_curve.setData(x=z, y=outputs['phase_1d'])
-        v.density_curve.setData(x=z, y=outputs['density_1d'])
+        self._view.phase_curve.setData(x=z, y=outputs['phase_1d'])
+        self._view.density_curve.setData(x=z, y=outputs['density_1d'])
 
     def update_center_line(self):
         roi_pos = self._view.abel_roi.pos()

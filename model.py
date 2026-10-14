@@ -10,7 +10,7 @@ class InterferometryModel:
         self.wavel = 800e-9
         self.supergaussian_order = 5
         self.laser_from_right = True
-        self.upper = True
+        self.upper = False
 
         # Internal memory
         self.background = None

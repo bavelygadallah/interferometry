@@ -14,6 +14,8 @@ Computational Server for realime interferometry. Listens to probe-camera, runs t
 """
 
 # PROTECTED REGION ID(RealtimeInterferometry.system_imports) ENABLED START #
+import sys
+sys.path.insert(0, r'Y:/project/atlas-user/tango-tools/RealtimeInterferometry/')
 # PROTECTED REGION END #    //  RealtimeInterferometry.system_imports
 
 # PyTango imports
@@ -23,15 +25,13 @@ from tango.server import run, Device, attribute, command, device_property
 from tango import DevState, AttrWriteType
 from tango import AttrQuality, DispLevel
 from tango import PipeWriteType
+
+# PROTECTED REGION ID(RealtimeInterferometry.additionnal_import) ENABLED START #
 from ArchivingDevice import ArchivingDevice
-import sys
-sys.path.insert(0, r'Y:/project/atlas-user/tango-tools/RealtimeInterferometry/')
-# Additional import
 import helpers as hp
 from model import InterferometryModel
 import numpy as np
-
-# PROTECTED REGION ID(RealtimeInterferometry.additionnal_import) ENABLED START #
+import traceback
 # PROTECTED REGION END #    //  RealtimeInterferometry.additionnal_import
 
 __all__ = ["RealtimeInterferometry", "main"]
@@ -48,6 +48,65 @@ class RealtimeInterferometry(ArchivingDevice):
             - Type:'str'
     """
     # PROTECTED REGION ID(RealtimeInterferometry.class_variable) ENABLED START #
+    def _prepare_background(self):
+        self.model.prepare_background(self._crop(self._bg_mean_full))
+
+    def _crop(self, img):
+        return img[self._crop_y:self._crop_y + self._crop_h,
+                self._crop_x:self._crop_x + self._crop_w]
+
+    @DebugIt()
+    def image_callback(self, evt):
+        """ Triggered when camera has a new image """
+        print(f">>> callback entered, err={evt.err}", flush=True)
+        if evt.err:
+            self.error_stream(f"Camera event error: {evt.err}")
+            return
+        
+        try:
+            img_data = self._camera_proxy.read_attribute(self._attr_name).value
+            # debugging for now.. TODO: Remove later
+            print(f"\n--- NEW IMAGE EVENT RECEIVED ---")
+            print(f"Data Type: {type(img_data)}")
+            if isinstance(img_data, np.ndarray):
+                print(f"Array Dimensions: {img_data.ndim}D")
+                print(f"Array Shape: {img_data.shape}")
+            else:
+                print("EEEEERRRRORRRR: Data is not a numpy array!")
+            print(f"--------------------------------\n")
+        
+            if not isinstance(img_data, np.ndarray) or img_data.ndim != 2:
+                return
+
+            self.model.calculate_phase_map(self._crop(img_data), self._fwhm)
+
+            outputs = self.model.calculate_plots(
+                laser_line=self._laser_line,
+                channel_half_width=self._channel_half_width,
+                abel_mask_x1=self._abel_mask_x1,
+                abel_mask_x2=self._abel_mask_x2
+            )
+            
+            if outputs is None:
+                return
+            
+            self.shot_counter = self._camera_proxy.read_attribute('ArchivingShotNo').value
+
+            self.output_data['phase_map'] = outputs['untilted_subtraction_data']
+            self.output_data['abel_img'] = outputs['masked_untilted_subtraction_data']
+            self.output_data['z_axis'] = outputs['z']
+            self.output_data['phase_1d'] = outputs['phase_1d']
+            self.output_data['density_1d'] = outputs['density_1d']
+
+            # push outputs to network
+            self.push_data_ready_event('PhaseMap', self.shot_counter)   # it requires an integer in second arg that becomes evt.ctr
+            self.push_data_ready_event('AbelROI_Image', self.shot_counter)
+            self.push_data_ready_event('Z_Axis', self.shot_counter)
+            self.push_data_ready_event('Phase_1D', self.shot_counter)
+            self.push_data_ready_event('Density_1D', self.shot_counter)
+            
+        except Exception as ex:
+            self.error_stream(f"Error in analysis pipeline: {ex}\n{traceback.format_exc()}")
     # PROTECTED REGION END #    //  RealtimeInterferometry.class_variable
 
     # -----------------
@@ -97,13 +156,14 @@ class RealtimeInterferometry(ArchivingDevice):
     def init_device(self):
         """Initializes the attributes and properties of the RealtimeInterferometry."""
         # PROTECTED REGION ID(RealtimeInterferometry.init_device) ENABLED START #
+
         ArchivingDevice.init_device(self)
         self.set_change_event("ArchivingLastShotNoSaved", True, False)
         self.set_state(DevState.INIT)
 
         # init starting params
         self._crop_x, self._crop_y = 0, 0
-        self._crop_w, self._crop_h = 1800, 900
+        # self._crop_w, self._crop_h = 1800, 900 : arbitrary for now, we set them to full image at startup in try block below
         self._laser_line = 340
         self._channel_half_width = 120
         self._abel_mask_x1 = 10
@@ -172,67 +232,9 @@ class RealtimeInterferometry(ArchivingDevice):
             self._event_id = None
         # PROTECTED REGION END #    //  RealtimeInterferometry.delete_device
 
-    def _prepare_background(self):
-        self.model.prepare_background(self._crop(self._bg_mean_full))
-
-    def _crop(self, img):
-        return img[self._crop_y:self._crop_y + self._crop_h,
-                   self._crop_x:self._crop_x + self._crop_w]
-
     # --------
     # Commands
     # --------
-    @DebugIt
-    def image_callback(self, evt):
-        """ Triggered when camera has a new image """
-        if evt.err:
-            self.error_stream(f"Camera event error: {evt.err}")
-            return
-        
-        try:
-            img_data = self._camera_proxy.read_attribute(self._attr_name).value
-            # debugging for now.. TODO: Remove later
-            print(f"\n--- NEW IMAGE EVENT RECEIVED ---")
-            print(f"Data Type: {type(img_data)}")
-            if isinstance(img_data, np.ndarray):
-                print(f"Array Dimensions: {img_data.ndim}D")
-                print(f"Array Shape: {img_data.shape}")
-            else:
-                print("EEEEERRRRORRRR: Data is not a numpy array!")
-            print(f"--------------------------------\n")
-        
-            if not isinstance(img_data, np.ndarray) or img_data.ndim != 2:
-                return
-
-            self.model.calculate_phase_map(self._crop(img_data), self._fwhm)
-
-            outputs = self.model.calculate_plots(
-                laser_line=self._laser_line,
-                channel_half_width=self._channel_half_width,
-                abel_mask_x1=self._abel_mask_x1,
-                abel_mask_x2=self._abel_mask_x2
-            )
-            
-            if outputs is None:
-                return
-            
-            self.shot_counter = self._camera_proxy.read_attribute('ArchivingShotNo').value
-
-            self.output_data['phase_map'] = outputs['untilted_subtraction_data']
-            self.output_data['abel_img'] = outputs['masked_untilted_subtraction_data']
-            self.output_data['z_axis'] = outputs['z']
-            self.output_data['phase_1d'] = outputs['phase_1d']
-            self.output_data['density_1d'] = outputs['density_1d']
-
-            # push outputs to network
-            self.push_data_ready_event('PhaseMap', self.shot_counter)
-            self.push_data_ready_event('AbelROI_Image', self.shot_counter)
-            self.push_data_ready_event('Z_Axis', self.shot_counter)
-            self.push_data_ready_event('Phase_1D', self.shot_counter)
-            self.push_data_ready_event('Density_1D', self.shot_counter)
-            
-        except Exception as ex:
-            self.error_stream(f"Error in analysis pipeline: {ex}")
 
     # ------------------
     # Attributes methods
@@ -255,7 +257,7 @@ class RealtimeInterferometry(ArchivingDevice):
     def read_Density_1D(self):
         return self.output_data['density_1d']
 
-    # For inputs (we specify READ_WRITE in the attribute definition)
+    # For inputs
     def read_CropX(self):
         return self._crop_x
 
