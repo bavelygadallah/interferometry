@@ -33,6 +33,7 @@ from model import InterferometryModel
 import numpy as np
 import traceback
 import threading
+from datetime import datetime
 # PROTECTED REGION END #    //  RealtimeInterferometry.additionnal_import
 
 __all__ = ["RealtimeInterferometry", "main"]
@@ -85,7 +86,7 @@ class RealtimeInterferometry(ArchivingDevice):
             try:
                 self._process()
             except Exception as ex:
-                self.error_stream(f"Error in plots pipeline: {ex}\n{traceback.format_exc()}")
+                self.error_stream(f"Error in abel plots: {ex}\n{traceback.format_exc()}")
 
     def _process_new_image(self, img_data):
         """pipeline = new image"""
@@ -97,7 +98,7 @@ class RealtimeInterferometry(ArchivingDevice):
                 self.model.calculate_phase_map(self._crop(img_data))
                 self._process()
             except Exception as ex:
-                self.error_stream(f"Error in analysis pipeline: {ex}\n{traceback.format_exc()}")
+                self.error_stream(f"Error in new image analysis: {ex}\n{traceback.format_exc()}")
 
     @DebugIt()
     def image_callback(self, evt):
@@ -127,15 +128,11 @@ class RealtimeInterferometry(ArchivingDevice):
         doc="Which camera should this server subscribe to? and which attribute?"
     )
 
-    DataFolder = device_property(
-        dtype='str',
-        default_value='Y:\\project\\atlas-user\\tango-tools\\RealtimeInterferometry\\data\\',
-        doc="Path to load the initial background images from."
-    )
-
     # ----------
     # Attributes
     # ----------
+
+    DataFolder = attribute(dtype='str', access=AttrWriteType.READ)
 
     # 2D Outputs
     PhaseMap = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
@@ -156,6 +153,7 @@ class RealtimeInterferometry(ArchivingDevice):
     AbelMaskX1 = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     AbelMaskX2 = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     FWHM = attribute(dtype='float', access=AttrWriteType.READ_WRITE)
+    BackgroundRun = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
 
     # ---------------
     # General methods
@@ -171,12 +169,14 @@ class RealtimeInterferometry(ArchivingDevice):
 
         # init starting params
         self._crop_x, self._crop_y = 0, 0
-        # self._crop_w, self._crop_h = 1800, 900 : arbitrary for now, we set them to full image at startup in try block below
+        self._crop_w, self._crop_h = 1800, 900 # I set width to full image at startup in try block below
         self._laser_line = 340
         self._channel_half_width = 120
         self._abel_mask_x1 = 10
         self._abel_mask_x2 = 1810
         self._fwhm = 15.0
+
+        self._bg_run = 3
 
         # init internal memory for outputs
         self.output_data = {
@@ -190,11 +190,15 @@ class RealtimeInterferometry(ArchivingDevice):
         self._lock = threading.Lock()
         self._bg_wrong = False
         self._last_img = None
+
+        today_str = datetime.now().strftime("%Y%m%d")
+        self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\{today_str}\camera\probe-interferometer" + "\\"
+        
         self.model = InterferometryModel()
         try:
-            bg_images = hp.loadImages_run(self.DataFolder, 3)
+            bg_images = hp.loadImages_run(self._data_folder, self._bg_run)
             self._bg_mean_full = hp.MeanImage(bg_images)
-            self._crop_h, self._crop_w = self._bg_mean_full.shape   # default: full frame
+            #_, self._crop_w = self._bg_mean_full.shape   # default: full frame
             self._set_background()
             self.info_stream(f"Background images loaded successfully.")
         except Exception as e:
@@ -263,6 +267,9 @@ class RealtimeInterferometry(ArchivingDevice):
     # ------------------
 
     # --- Read methods ---
+    def read_DataFolder(self):
+        return self._data_folder
+
     # For outputs
     def read_PhaseMap(self):
         return self.output_data['phase_map']
@@ -307,6 +314,9 @@ class RealtimeInterferometry(ArchivingDevice):
     def read_FWHM(self):
         return self._fwhm
 
+    def read_BackgroundRun(self):
+        return self._bg_run
+
     # --- Write methods ---
     def write_CropX(self, value):
         self._crop_x = value
@@ -338,7 +348,13 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def write_FWHM(self, value):
         self._fwhm = value
-        self.model.prepare_filter_and_bg_phase(self._fwhm)
+        self._bg_wrong = True
+
+    def write_BackgroundRun(self, value):
+        self._bg_run = value
+        bg_images = hp.loadImages_run(self._data_folder, self._bg_run)
+        self._bg_mean_full = hp.MeanImage(bg_images)
+        self._bg_wrong = True
 
 # ----------
 # Run server

@@ -7,13 +7,19 @@ import tango
 import helpers as hp
 from model import InterferometryModel
 
-FOLDER = 'Y:\\project\\agkarsch\\Electrons_Cala\\20261014\\camera\\probe-interferometer\\'
-
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
 pg.setConfigOptions(imageAxisOrder='row-major')
 
 # --- VIEW ---
+class RunComboBox(QtWidgets.QComboBox):
+    """Emits a signal right when the dropdown menu opens so we can refresh the run list."""
+    popup = QtCore.pyqtSignal()
+
+    def showPopup(self):
+        self.popup.emit()
+        super().showPopup()
+
 class InterferometryWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -24,6 +30,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         central_widget = QtWidgets.QWidget(self)
         central_widget.setLayout(self._general_layout)
         self.setCentralWidget(central_widget)
+
+        top_bar = QtWidgets.QHBoxLayout()
+        top_bar.addWidget(QtWidgets.QLabel("Background Run (Finished):"))
+        self.run_dropdown = RunComboBox()
+        top_bar.addWidget(self.run_dropdown)
+        top_bar.addStretch()
+        self._general_layout.addLayout(top_bar)
 
         self.glw = pg.GraphicsLayoutWidget()
         self._general_layout.addWidget(self.glw)
@@ -66,13 +79,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_backg_fft.setXRange(830, 1130, padding=0)     # Start background FFT image zoomed-in
         self.p_backg_fft.setYRange(460, 720, padding=0)
         
-        self.cb_backg_fft = pg.ColorBarItem(values=(0, 100), colorMap=cmap_viridis, interactive=False)  # arbitrary values too?
+        self.cb_backg_fft = pg.ColorBarItem(values=(0, 100), colorMap=cmap_viridis, interactive=False)
         self.cb_backg_fft.setImageItem(self.backg_fft_img, insert_in=self.p_backg_fft)
 
         self.fft_peak_marker = pg.ScatterPlotItem(size=12, pen=pg.mkPen('k'), brush=pg.mkBrush('k'), symbol='x')
         self.p_backg_fft.addItem(self.fft_peak_marker)
     
-        self.circle_roi = pg.CircleROI([0, 0], [30, 30], pen=pg.mkPen('r', width=2), movable=False) # original script had starting FWHM = 15
+        self.circle_roi = pg.CircleROI([0, 0], [30, 30], pen=pg.mkPen('r', width=2), movable=False)
         ch = self.circle_roi.getHandles()[0]
         ch.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor)
         self.p_backg_fft.addItem(self.circle_roi)
@@ -88,7 +101,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_phase.addItem(self.phase_img)
         self.p_phase.getViewBox().invertY(True)
         
-        self.cb_phase = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)  # arbitrary values too
+        self.cb_phase = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_phase.setImageItem(self.phase_img, insert_in=self.p_phase)
         
         self.abel_roi = pg.ROI([10, 220], [1800, 240], pen=pg.mkPen(color=(0, 255, 0, 150), width=2), hoverPen=pg.mkPen('y', width=3))
@@ -103,10 +116,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         rh3.setCursor(QtCore.Qt.CursorShape.SizeVerCursor) 
         rh4.setCursor(QtCore.Qt.CursorShape.SizeHorCursor)
 
-        self.abel_label = pg.TextItem(text="arbitrary text.. ", color='g', anchor=(0, 0))
-        self.abel_label.setPos(40, 35)
-        self.abel_label.setParentItem(self.p_phase)
-        self.abel_label.setScale(1.2)
+        self.abel_label = pg.TextItem(text="", color='g', anchor=(0, 1))
+        self.abel_label.setParentItem(self.p_phase.vb)
+        self.abel_label.setScale(1.1)
+        self.p_phase.vb.sigResized.connect(
+            lambda: self.abel_label.setPos(10, self.p_phase.vb.height() - 10)
+        )
+        
         
         self.center_line_roi = pg.InfiniteLine(angle=0, movable=False, 
                                                pen=pg.mkPen('g', style=QtCore.Qt.PenStyle.DashLine, width=1.2),
@@ -152,7 +168,7 @@ class TangoReceiver(QtCore.QObject):
     def __init__(self, device_address):
         super().__init__()
         self.proxy = tango.DeviceProxy(device_address)
-        
+        self.folder = self.proxy.read_attribute("DataFolder").value
         # Subscribe to only one output as the master trigger, the rest should have the same trigger
         self.event_id = self.proxy.subscribe_event(
             "PhaseMap",
@@ -185,12 +201,17 @@ class InterferometryController:
         # Connect to the computational server
         server_address = 'ettf/interferometry/plasma'
         self.tango_bridge = TangoReceiver(server_address)
+        self.folder = self.tango_bridge.folder
+
         self.proxy = self.tango_bridge.proxy
         
         # Connect the bridge's signal to our UI update function
         self.tango_bridge.data_sig.connect(self.update_plots)
 
         # Connect GUI interactions to Tango Writers
+        self._view.run_dropdown.popup.connect(self.refresh_run_dropdown)
+        self._view.run_dropdown.currentTextChanged.connect(self.on_run_selected)
+
         self._view.rect_roi.sigRegionChangeFinished.connect(self.crop_bounds_changed)
         self._view.circle_roi.sigRegionChangeFinished.connect(self.write_fwhm)
         self._view.abel_roi.sigRegionChangeFinished.connect(self.write_abel_bounds)
@@ -199,15 +220,47 @@ class InterferometryController:
         self._view.abel_roi.sigRegionChanged.connect(self.update_center_line)
         self._view.abel_roi.sigRegionChanged.connect(self.update_abel_label)
 
-        self.bg_mean_full = hp.MeanImage(hp.loadImages_run(FOLDER, 3))
+        initial_run = self.proxy.read_attribute("BackgroundRun").value
+        self.bg_mean_full = hp.MeanImage(hp.loadImages_run(self.folder, initial_run))
+
         self._initialize_startup()
 
         QtWidgets.QApplication.instance().aboutToQuit.connect(
             lambda: self.proxy.unsubscribe_event(self.tango_bridge.event_id))
 
-    def change_backg(self):
+    def refresh_run_dropdown(self):
+        finished_runs = hp.get_finished_runs(self.folder)
         
-        pass
+        existing = {self._view.run_dropdown.itemText(i) for i in range(self._view.run_dropdown.count())}
+        
+        # Block signals while adding items so adding doesn't accidentally trigger on_run_selected
+        self._view.run_dropdown.blockSignals(True)
+        for r in finished_runs:
+            if str(r) not in existing:
+                self._view.run_dropdown.addItem(str(r))
+        self._view.run_dropdown.blockSignals(False)
+
+    def on_run_selected(self, run_str):
+        run_num = int(run_str)
+
+        # Load the new background images locally for the GUI plots
+        bg_images = hp.loadImages_run(self.folder, run_num)
+        if len(bg_images) == 0:
+            print(f"No images found for run {run_num}")
+            return
+        self.bg_mean_full = hp.MeanImage(bg_images)
+
+        # Update the GUI's Background Mean Image plot
+        self._view.backg_mean_img.setImage(self.bg_mean_full)
+        vmin_bg, vmax_bg = np.min(self.bg_mean_full), 4500
+        self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
+        self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
+
+        # Update the GUI's Background FFT plot & peak marker using current crop
+        self.show_background_fft()
+
+        self._write("BackgroundRun", run_num)
+        self._command("ReprocessNewImage")
 
     # --- WRITING TO SERVER ---
     def _command(self, cmd_name):
@@ -294,6 +347,15 @@ class InterferometryController:
         self.update_fwhm_label()
         self.update_center_line()
         self.update_abel_label()
+
+        # Populate dropdown and select the server's current BackgroundRun on startup
+        self.refresh_run_dropdown()
+        current_bg_run = str(read('BackgroundRun'))
+        self._view.run_dropdown.blockSignals(True)
+        if self._view.run_dropdown.findText(current_bg_run) == -1:
+            self._view.run_dropdown.addItem(current_bg_run)
+        self._view.run_dropdown.setCurrentText(current_bg_run)
+        self._view.run_dropdown.blockSignals(False)
     
     def show_background_fft(self):
         # get backg bounds from big roi to pass for set_background
@@ -355,9 +417,14 @@ class InterferometryController:
     def update_abel_label(self):
         roi_pos = self._view.abel_roi.pos()
         roi_size = self._view.abel_roi.size()
-        self._view.abel_label.setText(f"Abel x bounds: {roi_pos.x():.2f} - {roi_pos.x() + roi_size.x():.2f} px\n"
-        f"Abel y bounds: {roi_pos.y():.2f} - {roi_pos.y() + roi_size.y():.2f} px\n"
-        f"Abel size: ({roi_size.x():.2f},{roi_size.y():.2f}) px")
+        x1, x2 = roi_pos.x(), roi_pos.x() + roi_size.x()
+        y1, y2 = roi_pos.y(), roi_pos.y() + roi_size.y()
+        w, h = roi_size.x(), roi_size.y()
+        self._view.abel_label.setText(
+            f"Abel x: {x1:.0f} – {x2:.0f} px\n"
+            f"Abel y: {y1:.0f} – {y2:.0f} px\n"
+            f"Size: {w:.0f} × {h:.0f} px"
+        )
 
 def main():
     app = QtWidgets.QApplication(sys.argv)

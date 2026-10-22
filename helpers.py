@@ -25,30 +25,59 @@ def loadcurrImage(folder):
     curr_image = np.asarray(curr_image,dtype=np.float32)
     return fileList, curr_image
 
+def get_finished_runs(folder):
+    runs = set()
+    latest_filename = ""
+    latest_run = None
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name
+                if name.endswith('.png') and '__' in entry.name:
+                    # Filename format: Date_Time_Shot_Run__CameraName.png
+                    prefix = name.split('__', 1)[0]
+                    parts = prefix.split('_')
+                    if len(parts) >= 4 and parts[3].isdigit():
+                        run_num = int(parts[3])
+                        runs.add(run_num)
+                        # Because filenames start with YYYYMMDD_HHMMSSmmm,
+                        # string comparison directly gives the newest file!
+                        if name > latest_filename:
+                            latest_filename = name
+                            latest_run = run_num
+    except OSError as e:
+        print(f"Error scanning folder {folder}: {e}")
+        return []
+    # I used date comparison instead of just removing 'highest' run number because i'm not sure if 
+    # someone can set a high run number then continue with smaller one.
+    if latest_run is not None:
+        runs.discard(latest_run)
+        
+    return sorted(runs)
+    
 
-def loadImages_run(folder,run):
+def loadImages_run(folder, run):
     '''
-    Loads all images in a given folder into numpy arrays.
-
-            Parameters:
-                    folder (string): The folderpath where eSpec images lie
-            Returns:
-                    Images (numpy array): A n x v_res x h_res array with n images loaded from the folderpath
-                    with h_res and v_res resolution.
-    '''
+        Loads all images in a given folder into numpy arrays.
+    
+                Parameters:
+                        folder (string): The folderpath where eSpec images lie
+                Returns:
+                        Images (numpy array): A n x v_res x h_res array with n images loaded from the folderpath
+                        with h_res and v_res resolution.
+        '''
+    
     images = []
-    fileList = []
-    searchstr = '*_'+str(run)+'_*.png'
-    for path in Path(folder).rglob(searchstr):
-        fileList.append(path.name)
-    fileList = sorted(fileList)
-    for filename in fileList:
-        img = imageio.imread(os.path.join(folder,filename))
+    searchstr = f'*_*_*_{str(run)}__*.png'
+
+    file_paths = sorted(Path(folder).glob(searchstr))
+
+    for path in file_paths:
+        img = imageio.imread(path)
         if img is not None:
             images.append(img)
-    images = np.asarray(images)
-    
-    return images
+
+    return np.asarray(images)
 
 
 def MeanImage(images):
