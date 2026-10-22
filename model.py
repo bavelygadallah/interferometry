@@ -32,7 +32,9 @@ class InterferometryModel:
         self.background = cropped_background_image
         self.ny, self.nx = self.background.shape
 
-        _, self.peaks_backg = self.compute_background_fft(self.background)
+        self.FFT_backg = hp.FFT(self.background)
+        backg_fft = np.log(np.abs(self.FFT_backg)**2 + 1e-12)
+        self.peaks_backg = peak_local_max(backg_fft[:, :int(self.nx / 2)], min_distance=20, num_peaks=1)
 
         nxx, nyy = np.meshgrid(
             np.linspace(-self.nx / 2, self.nx / 2, self.nx),
@@ -40,26 +42,24 @@ class InterferometryModel:
         )
         self.rr0 = np.sqrt(nxx**2 + nyy**2)
 
-    def calculate_phase_map(self, cropped_data, FWHM_gaussian):
-        # Dynamic Gausian Filter
+    def prepare_filter_and_bg_phase(self, FWHM_gaussian):
+        """Run only on startup or when Crop or FWHM"""
         gaussian_filter = hp.gaussian_1d_FWHM(0, FWHM_gaussian, self.rr0, n=self.supergaussian_order)
-        gaussian_filter_backg = np.roll(gaussian_filter, int(self.peaks_backg[0,0] - self.ny/2), 0)
-        gaussian_filter_backg = np.roll(gaussian_filter_backg, int(self.peaks_backg[0,1] - self.nx/2), 1)
+        self.gaussian_filter_backg = np.roll(gaussian_filter, int(self.peaks_backg[0, 0] - self.ny / 2), 0)
+        self.gaussian_filter_backg = np.roll(self.gaussian_filter_backg, int(self.peaks_backg[0, 1] - self.nx / 2), 1)
 
-        # Background Phase
-        FFT_backg = hp.FFT(self.background)
-        filtered_background = FFT_backg * gaussian_filter_backg
+        filtered_background = self.FFT_backg * self.gaussian_filter_backg
         phase_backg = hp.Phase(filtered_background)
-        unwrap_background = unwrap_phase(phase_backg)
+        self.unwrap_background = unwrap_phase(phase_backg)
 
-        # Data Phase
+    def calculate_phase_map(self, cropped_data):
+        """Runs on cam shots"""
         FFT_data = hp.FFT(cropped_data)
-        filtered_FFT = FFT_data * gaussian_filter_backg
+        filtered_FFT = FFT_data * self.gaussian_filter_backg
         phase_data = hp.Phase(filtered_FFT)
         unwrap_data = unwrap_phase(phase_data)
 
-        # Subtraction 
-        self.subtraction_data = unwrap_data - unwrap_background
+        self.subtraction_data = unwrap_data - self.unwrap_background
     
     def calculate_plots(self, laser_line, channel_half_width, abel_mask_x1, abel_mask_x2):
         # Calculate Abel box coordinates

@@ -205,6 +205,10 @@ class InterferometryController:
         QtWidgets.QApplication.instance().aboutToQuit.connect(
             lambda: self.proxy.unsubscribe_event(self.tango_bridge.event_id))
 
+    def change_backg(self):
+        
+        pass
+
     # --- WRITING TO SERVER ---
     def _command(self, cmd_name):
         try:
@@ -215,7 +219,7 @@ class InterferometryController:
     def write_fwhm(self):
         ui_fwhm = self._view.circle_roi.size().x() / 2
         self._write("FWHM", float(ui_fwhm))
-        self._command("ReprocessPipeline")
+        self._command("ReprocessNewImage")
 
     def crop_bounds_changed(self):
         rx = max(0, int(self._view.rect_roi.pos().x()))
@@ -231,7 +235,7 @@ class InterferometryController:
 
         # and update background_fft panel
         self.show_background_fft()
-        self._command("ReprocessPipeline")
+        self._command("ReprocessNewImage")
 
     def write_abel_bounds(self):
         roi_pos = self._view.abel_roi.pos()
@@ -292,7 +296,7 @@ class InterferometryController:
         self.update_abel_label()
     
     def show_background_fft(self):
-        # get backg bounds from big roi to pass for prepare_backg
+        # get backg bounds from big roi to pass for set_background
         rx = max(0, int(self._view.rect_roi.pos().x()))
         ry = max(0, int(self._view.rect_roi.pos().y()))
         rw = int(self._view.rect_roi.size().x())

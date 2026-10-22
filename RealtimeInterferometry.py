@@ -37,7 +37,6 @@ import threading
 
 __all__ = ["RealtimeInterferometry", "main"]
 
-
 class RealtimeInterferometry(ArchivingDevice):
     """
     Computational Server for realime interferometry. Listens to probe-camera, runs the InterferometryModel and pushes the resulting phase maps and 1D plots to clients.
@@ -51,6 +50,7 @@ class RealtimeInterferometry(ArchivingDevice):
     # PROTECTED REGION ID(RealtimeInterferometry.class_variable) ENABLED START #
     def _set_background(self):
         self.model.set_background(self._crop(self._bg_mean_full))
+        self.model.prepare_filter_and_bg_phase(self._fwhm)
 
     def _crop(self, img):
         return img[self._crop_y:self._crop_y + self._crop_h,
@@ -87,23 +87,22 @@ class RealtimeInterferometry(ArchivingDevice):
             except Exception as ex:
                 self.error_stream(f"Error in plots pipeline: {ex}\n{traceback.format_exc()}")
 
-    def _process_pipeline(self, img_data):
-        """full pipeline (new image, Crop change, or FWHM change)."""
+    def _process_new_image(self, img_data):
+        """pipeline = new image"""
         with self._lock:
             try:
                 if self._bg_wrong:
                     self._set_background()
                     self._bg_wrong = False
-                self.model.calculate_phase_map(self._crop(img_data), self._fwhm)
+                self.model.calculate_phase_map(self._crop(img_data))
                 self._process()
             except Exception as ex:
                 self.error_stream(f"Error in analysis pipeline: {ex}\n{traceback.format_exc()}")
 
-
     @DebugIt()
     def image_callback(self, evt):
         """Triggered when camera has a new image."""
-        print(f">>> callback entered, err={evt.err}", flush=True)
+        print(f">>> callback entered, err={evt.err}", flush=True)   # follow up
         if evt.err:
             self.error_stream(f"Camera event error: {evt.err}")
             return
@@ -113,7 +112,7 @@ class RealtimeInterferometry(ArchivingDevice):
             if not isinstance(img_data, np.ndarray) or img_data.ndim != 2:
                 return
             self._last_img = img_data
-            self._process_pipeline(img_data)
+            self._process_new_image(img_data)
         except Exception as ex:
             self.error_stream(f"Error reading camera image: {ex}\n{traceback.format_exc()}")
     # PROTECTED REGION END #    //  RealtimeInterferometry.class_variable
@@ -248,10 +247,10 @@ class RealtimeInterferometry(ArchivingDevice):
     # Commands
     # --------
     @command
-    def ReprocessPipeline(self):
-        """Re-run the full analysis on the last camera image (Crop or FWHM changes)."""
+    def ReprocessNewImage(self):
+        """Re-run analysis on the last camera image"""
         if self._last_img is not None:
-            threading.Thread(target=self._process_pipeline, args=(self._last_img,), daemon=True).start()
+            threading.Thread(target=self._process_new_image, args=(self._last_img,), daemon=True).start()
 
     @command
     def ReprocessPlots(self):
@@ -339,6 +338,7 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def write_FWHM(self, value):
         self._fwhm = value
+        self.model.prepare_filter_and_bg_phase(self._fwhm)
 
 # ----------
 # Run server
