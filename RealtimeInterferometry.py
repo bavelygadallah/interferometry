@@ -32,6 +32,7 @@ import helpers as hp
 from model import InterferometryModel
 import numpy as np
 import traceback
+import threading
 # PROTECTED REGION END #    //  RealtimeInterferometry.additionnal_import
 
 __all__ = ["RealtimeInterferometry", "main"]
@@ -48,16 +49,60 @@ class RealtimeInterferometry(ArchivingDevice):
             - Type:'str'
     """
     # PROTECTED REGION ID(RealtimeInterferometry.class_variable) ENABLED START #
-    def _prepare_background(self):
-        self.model.prepare_background(self._crop(self._bg_mean_full))
+    def _set_background(self):
+        self.model.set_background(self._crop(self._bg_mean_full))
 
     def _crop(self, img):
         return img[self._crop_y:self._crop_y + self._crop_h,
                 self._crop_x:self._crop_x + self._crop_w]
 
+    def _process(self):
+        if getattr(self.model, 'subtraction_data', None) is None:
+            return
+
+        outputs = self.model.calculate_plots(
+            laser_line=self._laser_line,
+            channel_half_width=self._channel_half_width,
+            abel_mask_x1=self._abel_mask_x1,
+            abel_mask_x2=self._abel_mask_x2
+        )
+        if outputs is None:
+            return
+        shot = self._camera_proxy.read_attribute('ArchivingShotNo').value
+
+        self.output_data['phase_map'] = outputs['untilted_subtraction_data']
+        self.output_data['abel_img'] = outputs['masked_untilted_subtraction_data']
+        self.output_data['z_axis'] = outputs['z']
+        self.output_data['phase_1d'] = outputs['phase_1d']
+        self.output_data['density_1d'] = outputs['density_1d']
+
+        for name in ("PhaseMap", "AbelROI_Image", "Z_Axis", "Phase_1D", "Density_1D"):
+            self.push_data_ready_event(name, shot)
+
+    def _process_plots(self):
+        """Fast Abel ROI updates (skips phase map ffts)"""
+        with self._lock:
+            try:
+                self._process()
+            except Exception as ex:
+                self.error_stream(f"Error in plots pipeline: {ex}\n{traceback.format_exc()}")
+
+    def _process_pipeline(self, img_data):
+        """full pipeline (new image, Crop change, or FWHM change)."""
+        with self._lock:
+            try:
+                if self._bg_wrong:
+                    self._set_background()
+                    self._bg_wrong = False
+                self.model.calculate_phase_map(self._crop(img_data), self._fwhm)
+                self._process()
+            except Exception as ex:
+                self.error_stream(f"Error in analysis pipeline: {ex}\n{traceback.format_exc()}")
+
+
     @DebugIt()
     def image_callback(self, evt):
-        """ Triggered when camera has a new image """
+        """Triggered when camera has a new image."""
         print(f">>> callback entered, err={evt.err}", flush=True)
         if evt.err:
             self.error_stream(f"Camera event error: {evt.err}")
@@ -65,48 +110,12 @@ class RealtimeInterferometry(ArchivingDevice):
         
         try:
             img_data = self._camera_proxy.read_attribute(self._attr_name).value
-            # debugging for now.. TODO: Remove later
-            print(f"\n--- NEW IMAGE EVENT RECEIVED ---")
-            print(f"Data Type: {type(img_data)}")
-            if isinstance(img_data, np.ndarray):
-                print(f"Array Dimensions: {img_data.ndim}D")
-                print(f"Array Shape: {img_data.shape}")
-            else:
-                print("EEEEERRRRORRRR: Data is not a numpy array!")
-            print(f"--------------------------------\n")
-        
             if not isinstance(img_data, np.ndarray) or img_data.ndim != 2:
                 return
-
-            self.model.calculate_phase_map(self._crop(img_data), self._fwhm)
-
-            outputs = self.model.calculate_plots(
-                laser_line=self._laser_line,
-                channel_half_width=self._channel_half_width,
-                abel_mask_x1=self._abel_mask_x1,
-                abel_mask_x2=self._abel_mask_x2
-            )
-            
-            if outputs is None:
-                return
-            
-            self.shot_counter = self._camera_proxy.read_attribute('ArchivingShotNo').value
-
-            self.output_data['phase_map'] = outputs['untilted_subtraction_data']
-            self.output_data['abel_img'] = outputs['masked_untilted_subtraction_data']
-            self.output_data['z_axis'] = outputs['z']
-            self.output_data['phase_1d'] = outputs['phase_1d']
-            self.output_data['density_1d'] = outputs['density_1d']
-
-            # push outputs to network
-            self.push_data_ready_event('PhaseMap', self.shot_counter)   # it requires an integer in second arg that becomes evt.ctr
-            self.push_data_ready_event('AbelROI_Image', self.shot_counter)
-            self.push_data_ready_event('Z_Axis', self.shot_counter)
-            self.push_data_ready_event('Phase_1D', self.shot_counter)
-            self.push_data_ready_event('Density_1D', self.shot_counter)
-            
+            self._last_img = img_data
+            self._process_pipeline(img_data)
         except Exception as ex:
-            self.error_stream(f"Error in analysis pipeline: {ex}\n{traceback.format_exc()}")
+            self.error_stream(f"Error reading camera image: {ex}\n{traceback.format_exc()}")
     # PROTECTED REGION END #    //  RealtimeInterferometry.class_variable
 
     # -----------------
@@ -116,7 +125,7 @@ class RealtimeInterferometry(ArchivingDevice):
     CameraToSubscribe = device_property(
         dtype='str',
         default_value='ettf/camera/probe-interferometer/Image',
-        doc="Which camera should this server subscribe to?"
+        doc="Which camera should this server subscribe to? and which attribute?"
     )
 
     DataFolder = device_property(
@@ -179,12 +188,15 @@ class RealtimeInterferometry(ArchivingDevice):
             'density_1d': np.zeros(10)
         }
 
+        self._lock = threading.Lock()
+        self._bg_wrong = False
+        self._last_img = None
         self.model = InterferometryModel()
         try:
             bg_images = hp.loadImages_run(self.DataFolder, 3)
             self._bg_mean_full = hp.MeanImage(bg_images)
             self._crop_h, self._crop_w = self._bg_mean_full.shape   # default: full frame
-            self._prepare_background()
+            self._set_background()
             self.info_stream(f"Background images loaded successfully.")
         except Exception as e:
             self.error_stream(f"Failed to load background images: {e}")
@@ -235,6 +247,17 @@ class RealtimeInterferometry(ArchivingDevice):
     # --------
     # Commands
     # --------
+    @command
+    def ReprocessPipeline(self):
+        """Re-run the full analysis on the last camera image (Crop or FWHM changes)."""
+        if self._last_img is not None:
+            threading.Thread(target=self._process_pipeline, args=(self._last_img,), daemon=True).start()
+
+    @command
+    def ReprocessPlots(self):
+        """Re-run only the Abel/plot step on the last phase map (Abel box changes)."""
+        if self._last_img is not None:
+            threading.Thread(target=self._process_plots, daemon=True).start()
 
     # ------------------
     # Attributes methods
@@ -288,19 +311,19 @@ class RealtimeInterferometry(ArchivingDevice):
     # --- Write methods ---
     def write_CropX(self, value):
         self._crop_x = value
-        self._prepare_background()  # TODO: But not affecting change?
+        self._bg_wrong = True
 
     def write_CropY(self, value):
         self._crop_y = value
-        self._prepare_background()
+        self._bg_wrong = True
 
     def write_CropW(self, value):
         self._crop_w = value
-        self._prepare_background()
+        self._bg_wrong = True
 
     def write_CropH(self, value):
         self._crop_h = value
-        self._prepare_background()
+        self._bg_wrong = True
 
     def write_LaserLine(self, value):
         self._laser_line = value

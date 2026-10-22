@@ -10,7 +10,7 @@ class InterferometryModel:
         self.wavel = 800e-9
         self.supergaussian_order = 5
         self.laser_from_right = True
-        self.upper = False
+        self.upper = True
 
         # Internal memory
         self.background = None
@@ -18,22 +18,27 @@ class InterferometryModel:
         self.ny = 0
         self.peaks_backg = None
         self.rr0 = None
+        self.subtraction_data = None
 
-    def prepare_background(self, cropped_background_image):
+    @staticmethod
+    def compute_background_fft(cropped_background_image):
+        nx = cropped_background_image.shape[1]
+        FFT_backg = hp.FFT(cropped_background_image)
+        backg_fft = np.log(np.abs(FFT_backg)**2 + 1e-12)
+        peaks_backg = peak_local_max(backg_fft[:, :int(nx / 2)], min_distance=20, num_peaks=1)
+        return backg_fft, peaks_backg
+
+    def set_background(self, cropped_background_image):
         self.background = cropped_background_image
-        self.nx = len(self.background[0])
-        self.ny = len(self.background)
+        self.ny, self.nx = self.background.shape
 
-        FFT_backg = hp.FFT(self.background)
-        backg_fft = np.log(np.abs(FFT_backg)**2 + 1e-12)    # pg can't handle -inf values arising from this in self._view.backg_fft_img.setLevels([vmin_fft, vmax_fft])
+        _, self.peaks_backg = self.compute_background_fft(self.background)
 
-        self.peaks_backg = peak_local_max(backg_fft[:, :int(self.nx/2)], min_distance=20, num_peaks=1)
-
-        nxx, nyy = np.meshgrid(np.linspace(-self.nx/2, self.nx/2, self.nx), 
-                               np.linspace(-self.ny/2, self.ny/2, self.ny))
-        self.rr0 = np.sqrt((nxx)**2 + (nyy)**2)
-
-        return backg_fft, self.peaks_backg
+        nxx, nyy = np.meshgrid(
+            np.linspace(-self.nx / 2, self.nx / 2, self.nx),
+            np.linspace(-self.ny / 2, self.ny / 2, self.ny)
+        )
+        self.rr0 = np.sqrt(nxx**2 + nyy**2)
 
     def calculate_phase_map(self, cropped_data, FWHM_gaussian):
         # Dynamic Gausian Filter
@@ -64,7 +69,6 @@ class InterferometryModel:
         x_end = min(self.subtraction_data.shape[1], abel_mask_x2)
 
         masked_subtraction_data = self.subtraction_data[y_start:y_end, x_start:x_end]
-        # TODO: check if bounds for untilting should be shifted by changing abel roi or fixed globally
 
         # Prevent 0 size crash of Abel box
         if masked_subtraction_data.size == 0:

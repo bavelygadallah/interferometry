@@ -153,8 +153,9 @@ class InterferometryController:
 
         self._view.rect_roi.sigRegionChangeFinished.connect(self.big_roi_changed)
         self._view.circle_roi.sigRegionChangeFinished.connect(self.runPipeline)
-        self._view.circle_roi.sigRegionChanged.connect(self.update_fwhm_label)
         self._view.abel_roi.sigRegionChangeFinished.connect(self.update_abel_and_plots)
+
+        self._view.circle_roi.sigRegionChanged.connect(self.update_fwhm_label)
         self._view.abel_roi.sigRegionChanged.connect(self.update_center_line)
         self._view.abel_roi.sigRegionChanged.connect(self.update_abel_label)
 

@@ -89,7 +89,7 @@ def n_crit(lambda_0):
 r_e = const.e**2/(4*np.pi*const.epsilon_0*const.m_e*const.c**2)
 
 def P_c(n_e):
-    return(2*const.m_e*const.c**3*n_c/(r_e*n_e))
+    return(2*const.m_e*const.c**3*n_crit/(r_e*n_e))
 
 def matched_a0(P,n_e):
     return(2*(P/P_c(n_e))**(1./3))

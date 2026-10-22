@@ -7,7 +7,7 @@ import tango
 import helpers as hp
 from model import InterferometryModel
 
-FOLDER = 'Y:/project/atlas-user/tango-tools/RealtimeInterferometry/data/'
+FOLDER = 'Y:\\project\\agkarsch\\Electrons_Cala\\20261014\\camera\\probe-interferometer\\'
 
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
@@ -17,7 +17,7 @@ pg.setConfigOptions(imageAxisOrder='row-major')
 class InterferometryWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Static Interferometry Analysis')
+        self.setWindowTitle('Real-time Interferometry Analysis')
         self.resize(WINDOW_SIZE_X, WINDOW_SIZE_Y)
 
         self._general_layout = QtWidgets.QVBoxLayout()
@@ -164,14 +164,9 @@ class TangoReceiver(QtCore.QObject):
         if evt.err:
             print("Tango event error!")
             return
-            
-        # Catch the trigger (PhaseMap array) from the event
-        phase_map = self.proxy.read_attribute('PhaseMap').value
         
-        # Quickly pull the rest of the arrays synchronously. 
-        # (Since the server just computed them, they are ready in RAM).
         outputs = {
-            'phase_map': phase_map,
+            'phase_map': self.proxy.read_attribute('PhaseMap').value,
             'abel_img': self.proxy.read_attribute('AbelROI_Image').value,
             'z_axis': self.proxy.read_attribute('Z_Axis').value,
             'phase_1d': self.proxy.read_attribute('Phase_1D').value,
@@ -204,7 +199,6 @@ class InterferometryController:
         self._view.abel_roi.sigRegionChanged.connect(self.update_center_line)
         self._view.abel_roi.sigRegionChanged.connect(self.update_abel_label)
 
-        self._bg_model = InterferometryModel()
         self.bg_mean_full = hp.MeanImage(hp.loadImages_run(FOLDER, 3))
         self._initialize_startup()
 
@@ -212,9 +206,16 @@ class InterferometryController:
             lambda: self.proxy.unsubscribe_event(self.tango_bridge.event_id))
 
     # --- WRITING TO SERVER ---
+    def _command(self, cmd_name):
+        try:
+            self.proxy.command_inout(cmd_name)
+        except tango.DevFailed as e:
+            print(f"Command {cmd_name} failed: {e.args[0].desc}")   # follow up
+
     def write_fwhm(self):
         ui_fwhm = self._view.circle_roi.size().x() / 2
         self._write("FWHM", float(ui_fwhm))
+        self._command("ReprocessPipeline")
 
     def crop_bounds_changed(self):
         rx = max(0, int(self._view.rect_roi.pos().x()))
@@ -230,6 +231,7 @@ class InterferometryController:
 
         # and update background_fft panel
         self.show_background_fft()
+        self._command("ReprocessPipeline")
 
     def write_abel_bounds(self):
         roi_pos = self._view.abel_roi.pos()
@@ -247,6 +249,8 @@ class InterferometryController:
         self._write("ChannelHalfWidth", ui_channel_half_width)
         self._write("AbelMaskX1", ui_mask_x1)
         self._write("AbelMaskX2", ui_mask_x2)
+
+        self._command("ReprocessPlots")
 
     # writes to the server with a check
     def _write(self, name, value):
@@ -270,6 +274,8 @@ class InterferometryController:
         self._view.rect_roi.setPos([read('CropX'), read('CropY')], finish=False)
         self._view.rect_roi.setSize([read('CropW'), read('CropH')], finish=False)
 
+        self._view.p_phase.setRange(xRange=(0, read('CropW')), yRange=(0, read('CropH')), padding=0)
+
         fwhm = read('FWHM')
         self._view.circle_roi.setSize([2 * fwhm, 2 * fwhm], finish=False)
         # I set its position below in show_background_fft()
@@ -291,7 +297,9 @@ class InterferometryController:
         ry = max(0, int(self._view.rect_roi.pos().y()))
         rw = int(self._view.rect_roi.size().x())
         rh = int(self._view.rect_roi.size().y())
-        backg_fft, peaks = self._bg_model.prepare_background(self.bg_mean_full[ry:ry+rh, rx:rx+rw])
+        backg_fft, peaks = InterferometryModel.compute_background_fft(
+            self.bg_mean_full[ry:ry + rh, rx:rx + rw]
+        )
 
         # plot details of backgfft
         self._view.backg_fft_img.setImage(backg_fft)
