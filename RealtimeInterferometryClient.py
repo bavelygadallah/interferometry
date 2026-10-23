@@ -7,8 +7,11 @@ import tango
 import helpers as hp
 from model import InterferometryModel
 
+SERVER_ADDRESS = 'ettf/interferometry/plasma'
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
+MIN_CROP_W, MIN_CROP_H = 128, 64    # must match the server
+MIN_ABEL_W = 101                    # must match the server
 pg.setConfigOptions(imageAxisOrder='row-major')
 
 # --- VIEW ---
@@ -32,15 +35,23 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central_widget)
 
         top_bar = QtWidgets.QHBoxLayout()
+        self.live_button = QtWidgets.QPushButton()
+        self.live_button.setCheckable(True)          # checked = live
+        self.live_button.setMinimumWidth(110)
+        top_bar.addWidget(self.live_button)
+        top_bar.addSpacing(20)
         top_bar.addWidget(QtWidgets.QLabel("Background Run (Finished):"))
         self.run_dropdown = RunComboBox()
         top_bar.addWidget(self.run_dropdown)
+        top_bar.addSpacing(20)
+        self.shot_label = QtWidgets.QLabel("Shot: –")
+        top_bar.addWidget(self.shot_label)
         top_bar.addStretch()
         self._general_layout.addLayout(top_bar)
 
         self.glw = pg.GraphicsLayoutWidget()
         self._general_layout.addWidget(self.glw)
-        
+
         self.glw.ci.layout.setColumnStretchFactor(0, 1)
         self.glw.ci.layout.setColumnStretchFactor(1, 1)
         self.glw.ci.layout.setColumnStretchFactor(2, 1)
@@ -54,7 +65,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.backg_mean_img.setLookupTable(cmap_viridis.getLookupTable())
         self.p_backg_mean.addItem(self.backg_mean_img)
         self.p_backg_mean.getViewBox().invertY(True)
-        
+
         self.cb_backg_mean = pg.ColorBarItem(values=(0, 4500), colorMap=cmap_viridis, interactive=False)    # arbitrary values; they'll be set later
         self.cb_backg_mean.setImageItem(self.backg_mean_img, insert_in=self.p_backg_mean)
 
@@ -64,9 +75,9 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         h2 = self.rect_roi.addScaleHandle([0, 1], [1, 0])
         h3 = self.rect_roi.addScaleHandle([0, 0], [1, 1])
         h4 = self.rect_roi.addScaleHandle([1, 1], [0, 0])
-        h1.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor) 
-        h2.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor) 
-        h3.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor) 
+        h1.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor)
+        h2.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor)
+        h3.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor)
         h4.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor)
 
         # Background FFT
@@ -78,13 +89,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_backg_fft.getViewBox().invertY(True)
         self.p_backg_fft.setXRange(830, 1130, padding=0)     # Start background FFT image zoomed-in
         self.p_backg_fft.setYRange(460, 720, padding=0)
-        
+
         self.cb_backg_fft = pg.ColorBarItem(values=(0, 100), colorMap=cmap_viridis, interactive=False)
         self.cb_backg_fft.setImageItem(self.backg_fft_img, insert_in=self.p_backg_fft)
 
         self.fft_peak_marker = pg.ScatterPlotItem(size=12, pen=pg.mkPen('k'), brush=pg.mkBrush('k'), symbol='x')
         self.p_backg_fft.addItem(self.fft_peak_marker)
-    
+
         self.circle_roi = pg.CircleROI([0, 0], [30, 30], pen=pg.mkPen('r', width=2), movable=False)
         ch = self.circle_roi.getHandles()[0]
         ch.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor)
@@ -100,10 +111,10 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.phase_img.setLookupTable(cmap_seismic.getLookupTable())
         self.p_phase.addItem(self.phase_img)
         self.p_phase.getViewBox().invertY(True)
-        
+
         self.cb_phase = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_phase.setImageItem(self.phase_img, insert_in=self.p_phase)
-        
+
         self.abel_roi = pg.ROI([10, 220], [1800, 240], pen=pg.mkPen(color=(0, 255, 0, 150), width=2), hoverPen=pg.mkPen('y', width=3))
         self.abel_roi.handleSize = 5
         self.p_phase.addItem(self.abel_roi)
@@ -111,9 +122,9 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         rh2 = self.abel_roi.addScaleHandle([0.5, 0], [0.5, 1])
         rh3 = self.abel_roi.addScaleHandle([0.5, 1], [0.5, 0])
         rh4 = self.abel_roi.addScaleHandle([1, 0.5], [0, 0.5])
-        rh1.setCursor(QtCore.Qt.CursorShape.SizeHorCursor) 
-        rh2.setCursor(QtCore.Qt.CursorShape.SizeVerCursor) 
-        rh3.setCursor(QtCore.Qt.CursorShape.SizeVerCursor) 
+        rh1.setCursor(QtCore.Qt.CursorShape.SizeHorCursor)
+        rh2.setCursor(QtCore.Qt.CursorShape.SizeVerCursor)
+        rh3.setCursor(QtCore.Qt.CursorShape.SizeVerCursor)
         rh4.setCursor(QtCore.Qt.CursorShape.SizeHorCursor)
 
         self.abel_label = pg.TextItem(text="", color='g', anchor=(0, 1))
@@ -122,11 +133,10 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_phase.vb.sigResized.connect(
             lambda: self.abel_label.setPos(10, self.p_phase.vb.height() - 10)
         )
-        
-        
-        self.center_line_roi = pg.InfiniteLine(angle=0, movable=False, 
+
+        self.center_line_roi = pg.InfiniteLine(angle=0, movable=False,
                                                pen=pg.mkPen('g', style=QtCore.Qt.PenStyle.DashLine, width=1.2),
-                                               label='Center = {value:.0f}', 
+                                               label='Center = {value:.0f}',
                                                labelOpts={'position': 0.85, 'color': 'g'})
         self.p_phase.addItem(self.center_line_roi)
 
@@ -136,8 +146,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.abel_roi_img.setLookupTable(cmap_seismic.getLookupTable())
         self.p_abel_roi.addItem(self.abel_roi_img)
         self.p_abel_roi.getViewBox().invertY(True)
-        # self.p_abel_roi.getViewBox().setMaximumHeight(240)
-        
+
         self.cb_small = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)   # arbitrary values too
         self.cb_small.setImageItem(self.abel_roi_img, insert_in=self.p_abel_roi)
 
@@ -159,17 +168,23 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_density.addItem(self.density_curve)
         self.p_density.getViewBox().invertX(True)
 
+    def set_live_ui(self, live):
+        """The button shows what clicking it will do."""
+        self.live_button.setText("❚❚  Pause" if live else "▶  Play")
+
 
 # --- Tango Bridge ---
 class TangoReceiver(QtCore.QObject):
     """Bridges the background Tango network thread to the PyQt main GUI thread."""
     data_sig = QtCore.pyqtSignal(dict)
+    OUTPUT_ATTRS = {'PhaseMap': 'phase_map', 'AbelROI_Image': 'abel_img', 'Z_Axis': 'z_axis',
+                    'Phase_1D': 'phase_1d', 'Density_1D': 'density_1d'}
 
     def __init__(self, device_address):
         super().__init__()
         self.proxy = tango.DeviceProxy(device_address)
         self.folder = self.proxy.read_attribute("DataFolder").value
-        # Subscribe to only one output as the master trigger, the rest should have the same trigger
+        # Subscribe to only one output as the master trigger, the rest have the same trigger
         self.event_id = self.proxy.subscribe_event(
             "PhaseMap",
             tango.EventType.DATA_READY_EVENT,
@@ -178,62 +193,168 @@ class TangoReceiver(QtCore.QObject):
 
     def _tango_callback(self, evt):
         if evt.err:
-            print("Tango event error!")
+            print(f"Tango event error: {evt.errors[0].desc}")
             return
-        
-        outputs = {
-            'phase_map': self.proxy.read_attribute('PhaseMap').value,
-            'abel_img': self.proxy.read_attribute('AbelROI_Image').value,
-            'z_axis': self.proxy.read_attribute('Z_Axis').value,
-            'phase_1d': self.proxy.read_attribute('Phase_1D').value,
-            'density_1d': self.proxy.read_attribute('Density_1D').value
-        }
-        
-        # 3. Fire the PyQt signal to the main thread
-        self.data_sig.emit(outputs)
+        try:
+            values = self.proxy.read_attributes(list(self.OUTPUT_ATTRS))   # one round trip
+        except tango.DevFailed as e:
+            print(f"Reading results failed: {e.args[0].desc}")
+            return
+        outputs = {key: v.value for key, v in zip(self.OUTPUT_ATTRS.values(), values)}
+        outputs['shot'] = evt.ctr               # the server pushes the shot number as the counter
+        self.data_sig.emit(outputs)             # queued to the GUI thread
 
 
 # --- CONTROLLER ---
 class InterferometryController:
     def __init__(self, view):
         self._view = view
-        
-        # Connect to the computational server
-        server_address = 'ettf/interferometry/plasma'
-        self.tango_bridge = TangoReceiver(server_address)
-        self.folder = self.tango_bridge.folder
+        v = self._view
 
+        # Connect to the computational server
+        self.tango_bridge = TangoReceiver(SERVER_ADDRESS)
         self.proxy = self.tango_bridge.proxy
-        
-        # Connect the bridge's signal to our UI update function
+        self.folder = self.tango_bridge.folder
+        self.bg_mean_full = None
+
+        # Server -> GUI
         self.tango_bridge.data_sig.connect(self.update_plots)
 
-        # Connect GUI interactions to Tango Writers
-        self._view.run_dropdown.popup.connect(self.refresh_run_dropdown)
-        self._view.run_dropdown.currentTextChanged.connect(self.on_run_selected)
+        # GUI -> server
+        v.live_button.toggled.connect(self.on_live_toggled)
+        v.run_dropdown.popup.connect(self.refresh_run_dropdown)
+        v.run_dropdown.textActivated.connect(self.on_run_selected)
+        v.rect_roi.sigRegionChangeFinished.connect(self.on_crop_changed)
+        v.circle_roi.sigRegionChangeFinished.connect(self.on_fwhm_changed)
+        v.abel_roi.sigRegionChangeFinished.connect(self.on_abel_changed)
 
-        self._view.rect_roi.sigRegionChangeFinished.connect(self.crop_bounds_changed)
-        self._view.circle_roi.sigRegionChangeFinished.connect(self.write_fwhm)
-        self._view.abel_roi.sigRegionChangeFinished.connect(self.write_abel_bounds)
-
-        self._view.circle_roi.sigRegionChanged.connect(self.update_fwhm_label)
-        self._view.abel_roi.sigRegionChanged.connect(self.update_center_line)
-        self._view.abel_roi.sigRegionChanged.connect(self.update_abel_label)
-
-        initial_run = self.proxy.read_attribute("BackgroundRun").value
-        self.bg_mean_full = hp.MeanImage(hp.loadImages_run(self.folder, initial_run))
+        # Labels while dragging
+        v.circle_roi.sigRegionChanged.connect(self.update_fwhm_label)
+        v.abel_roi.sigRegionChanged.connect(self.update_center_line)
+        v.abel_roi.sigRegionChanged.connect(self.update_abel_label)
 
         self._initialize_startup()
 
         QtWidgets.QApplication.instance().aboutToQuit.connect(
             lambda: self.proxy.unsubscribe_event(self.tango_bridge.event_id))
 
+    # --- STARTUP: mirror the server (the GUI can open while the server is already running) ---
+    def _initialize_startup(self):
+        v = self._view
+        read = lambda name: self.proxy.read_attribute(name).value
+        cx, cy, cw, ch = (int(c) for c in read('CropROI'))
+        x1, x2, ll, chw = (int(a) for a in read('AbelROI'))
+        fwhm = read('FWHM')
+        bg_run = read('BackgroundRun')
+        live = bool(read('Live'))
+
+        # Background image (local copy, only used for the two background panels)
+        if not self._load_local_background(bg_run):
+            self._set_background_image(np.zeros((cy + ch, cx + cw), np.float32))   # placeholder until a run is picked
+
+        # ROIs
+        v.rect_roi.setPos([cx, cy], finish=False)
+        v.rect_roi.setSize([cw, ch], finish=False)
+        v.p_phase.setRange(xRange=(0, cw), yRange=(0, ch), padding=0)
+        v.circle_roi.setSize([2 * fwhm, 2 * fwhm], finish=False)   # positioned in show_background_fft()
+        v.abel_roi.setPos([x1, ll - chw], finish=False)
+        v.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
+        v.small_laser_line.setPos(chw)
+        if self._fit_abel_roi(cw, ch):          # repair out-of-range values stored on the server
+            self.on_abel_changed()
+
+        self.show_background_fft()
+        self.update_fwhm_label()
+        self.update_center_line()
+        self.update_abel_label()
+
+        # Run dropdown shows the server's current background run
+        self.refresh_run_dropdown()
+        combo = v.run_dropdown
+        combo.blockSignals(True)
+        if combo.findText(str(bg_run)) == -1:
+            combo.addItem(str(bg_run))
+        combo.setCurrentText(str(bg_run))
+        combo.blockSignals(False)
+
+        # Play/Pause button shows the server's current mode
+        v.live_button.blockSignals(True)
+        v.live_button.setChecked(live)
+        v.live_button.blockSignals(False)
+        v.set_live_ui(live)
+
+    # --- LOCAL BACKGROUND (display only) ---
+    def _set_background_image(self, img):
+        v = self._view
+        self.bg_mean_full = img
+        v.backg_mean_img.setImage(img)
+        vmin, vmax = float(np.min(img)), 4500
+        v.backg_mean_img.setLevels([vmin, vmax])
+        v.cb_backg_mean.setLevels((vmin, vmax))
+        h, w = img.shape
+        v.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
+        v.rect_roi.maxBounds = QtCore.QRectF(0, 0, w, h)
+
+    def _load_local_background(self, run):
+        images = hp.loadImages_run(self.folder, run)
+        if len(images) == 0:
+            print(f"No images for background run {run} in {self.folder}")
+            return False
+        self._set_background_image(hp.MeanImage(images))
+        return True
+
+    def _crop_from_roi(self):
+        """Integer crop [x, y, w, h] from the yellow ROI, clipped to the image."""
+        p, s = self._view.rect_roi.pos(), self._view.rect_roi.size()
+        H, W = self.bg_mean_full.shape
+        x0, y0 = max(0, int(p.x())), max(0, int(p.y()))
+        x1, y1 = min(W, int(p.x() + s.x())), min(H, int(p.y() + s.y()))
+        return x0, y0, x1 - x0, y1 - y0
+
+    def show_background_fft(self):
+        v = self._view
+        x, y, w, h = self._crop_from_roi()
+        crop = self.bg_mean_full[y:y + h, x:x + w]
+        if w < MIN_CROP_W or h < MIN_CROP_H or np.ptp(crop) == 0:
+            v.fft_peak_marker.setData([], [])
+            return                              # too small, or the flat placeholder: nothing to show
+
+        backg_fft, peaks = InterferometryModel.compute_background_fft(crop)
+        v.backg_fft_img.setImage(backg_fft)
+        vmin, vmax = float(np.min(backg_fft)), float(np.max(backg_fft))
+        v.backg_fft_img.setLevels([vmin, vmax])
+        v.cb_backg_fft.setLevels((vmin, vmax))
+        fh, fw = backg_fft.shape
+        v.p_backg_fft.setLimits(xMin=0, xMax=fw, yMin=0, yMax=fh)
+
+        if len(peaks) == 0:
+            v.fft_peak_marker.setData([], [])
+            return
+        peak_y, peak_x = peaks[0]
+        v.fft_peak_marker.setData([peak_x], [peak_y])
+        r = v.circle_roi.size().x() / 2
+        v.circle_roi.setPos([peak_x - r, peak_y - r], finish=False)
+
+    # --- GUI -> SERVER. The server decides: live = keep for the next image, paused = reprocess now ---
+    def _write(self, name, value):
+        try:
+            self.proxy.write_attribute(name, value)
+            return True
+        except tango.DevFailed as e:
+            print(f"Writing {name}={value} failed: {e.args[0].desc}")
+            return False
+
+    def on_live_toggled(self, live):
+        if self._write("Live", live):
+            self._view.set_live_ui(live)
+        else:                                   # server refused: put the button back
+            self._view.live_button.blockSignals(True)
+            self._view.live_button.setChecked(not live)
+            self._view.live_button.blockSignals(False)
+
     def refresh_run_dropdown(self):
         finished_runs = hp.get_finished_runs(self.folder)
-        
         existing = {self._view.run_dropdown.itemText(i) for i in range(self._view.run_dropdown.count())}
-        
-        # Block signals while adding items so adding doesn't accidentally trigger on_run_selected
         self._view.run_dropdown.blockSignals(True)
         for r in finished_runs:
             if str(r) not in existing:
@@ -241,168 +362,87 @@ class InterferometryController:
         self._view.run_dropdown.blockSignals(False)
 
     def on_run_selected(self, run_str):
-        run_num = int(run_str)
-
-        # Load the new background images locally for the GUI plots
-        bg_images = hp.loadImages_run(self.folder, run_num)
-        if len(bg_images) == 0:
-            print(f"No images found for run {run_num}")
+        if not run_str:
             return
-        self.bg_mean_full = hp.MeanImage(bg_images)
+        run = int(run_str)
+        if self._write("BackgroundRun", run) and self._load_local_background(run):
+            self.show_background_fft()
 
-        # Update the GUI's Background Mean Image plot
-        self._view.backg_mean_img.setImage(self.bg_mean_full)
-        vmin_bg, vmax_bg = np.min(self.bg_mean_full), 4500
-        self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
-        self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
-
-        # Update the GUI's Background FFT plot & peak marker using current crop
+    def on_crop_changed(self):
+        x, y, w, h = self._crop_from_roi()
+        if w < MIN_CROP_W or h < MIN_CROP_H:
+            print(f"Crop {w}x{h} too small (min {MIN_CROP_W}x{MIN_CROP_H}); not sent")
+            return
+        if not self._write("CropROI", [x, y, w, h]):
+            return
         self.show_background_fft()
+        if self._fit_abel_roi(w, h):            # keep the Abel box inside the new crop
+            self.on_abel_changed()
 
-        self._write("BackgroundRun", run_num)
-        self._command("ReprocessNewImage")
+    def on_fwhm_changed(self):
+        self._write("FWHM", float(self._view.circle_roi.size().x() / 2))
 
-    # --- WRITING TO SERVER ---
-    def _command(self, cmd_name):
-        try:
-            self.proxy.command_inout(cmd_name)
-        except tango.DevFailed as e:
-            print(f"Command {cmd_name} failed: {e.args[0].desc}")   # follow up
+    def _abel_params(self):
+        p, s = self._view.abel_roi.pos(), self._view.abel_roi.size()
+        chw = max(1, int(s.y() / 2))
+        return max(0, int(p.x())), int(p.x() + s.x()), int(p.y()) + chw, chw
 
-    def write_fwhm(self):
-        ui_fwhm = self._view.circle_roi.size().x() / 2
-        self._write("FWHM", float(ui_fwhm))
-        self._command("ReprocessNewImage")
-
-    def crop_bounds_changed(self):
-        rx = max(0, int(self._view.rect_roi.pos().x()))
-        ry = max(0, int(self._view.rect_roi.pos().y()))
-        rw = int(self._view.rect_roi.size().x())
-        rh = int(self._view.rect_roi.size().y())
-        
-        # Push new bounds over the network
-        self._write("CropX", rx)
-        self._write("CropY", ry)
-        self._write("CropW", rw)
-        self._write("CropH", rh)
-
-        # and update background_fft panel
-        self.show_background_fft()
-        self._command("ReprocessNewImage")
-
-    def write_abel_bounds(self):
-        roi_pos = self._view.abel_roi.pos()
-        roi_size = self._view.abel_roi.size()
-        
-        ui_channel_half_width = max(1, int(roi_size.y() / 2))
-        ui_laser_line = int(roi_pos.y() + ui_channel_half_width)
-        ui_mask_x1 = max(0, int(roi_pos.x()))
-        ui_mask_x2 = int(roi_pos.x() + roi_size.x())
-
-        self._view.small_laser_line.setPos(ui_channel_half_width)
-        
-        # Push new bounds over the network
-        self._write("LaserLine", ui_laser_line)
-        self._write("ChannelHalfWidth", ui_channel_half_width)
-        self._write("AbelMaskX1", ui_mask_x1)
-        self._write("AbelMaskX2", ui_mask_x2)
-
-        self._command("ReprocessPlots")
-
-    # writes to the server with a check
-    def _write(self, name, value):
-        try:
-            self.proxy.write_attribute(name, value)
-        except tango.DevFailed as e:
-            print(f"Writing {name}={value} failed: {e.args[0].desc}")
-        
-    def _initialize_startup(self):
-        # Background image
-        self._view.backg_mean_img.setImage(self.bg_mean_full)
-        vmin_bg, vmax_bg = np.min(self.bg_mean_full), 4500
-        self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
-        self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
-        h, w = self.bg_mean_full.shape
-        self._view.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
-
-        # Put the ROIs where the server's current parameters are
-        # Initialization depends on server values because gui can open later with server open on background
-        read = lambda name: self.proxy.read_attribute(name).value
-        self._view.rect_roi.setPos([read('CropX'), read('CropY')], finish=False)
-        self._view.rect_roi.setSize([read('CropW'), read('CropH')], finish=False)
-
-        self._view.p_phase.setRange(xRange=(0, read('CropW')), yRange=(0, read('CropH')), padding=0)
-
-        fwhm = read('FWHM')
-        self._view.circle_roi.setSize([2 * fwhm, 2 * fwhm], finish=False)
-        # I set its position below in show_background_fft()
-
-        ll, chw = read('LaserLine'), read('ChannelHalfWidth')
-        x1, x2 = read('AbelMaskX1'), read('AbelMaskX2')
-        self._view.abel_roi.setPos([x1, ll - chw], finish=False)
-        self._view.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
+    def on_abel_changed(self):
+        x1, x2, ll, chw = self._abel_params()
         self._view.small_laser_line.setPos(chw)
+        self._write("AbelROI", [x1, x2, ll, chw])
 
-        self.show_background_fft()
-        self.update_fwhm_label()
-        self.update_center_line()
-        self.update_abel_label()
+    def _fit_abel_roi(self, w, h):
+        """Clamp the Abel ROI inside the w x h phase map. Returns True if it had to change."""
+        roi = self._view.abel_roi
+        p, s = roi.pos(), roi.size()
+        x1 = min(max(0.0, p.x()), w - MIN_ABEL_W)
+        y1 = min(max(0.0, p.y()), h - 2)
+        x2 = min(max(x1 + MIN_ABEL_W, p.x() + s.x()), w)
+        y2 = min(max(y1 + 2, p.y() + s.y()), h)
+        roi.maxBounds = QtCore.QRectF(0, 0, w, h)
+        changed = (x1, y1, x2 - x1, y2 - y1) != (p.x(), p.y(), s.x(), s.y())
+        if changed:
+            roi.setPos([x1, y1], finish=False)
+            roi.setSize([x2 - x1, y2 - y1], finish=False)
+        return changed
 
-        # Populate dropdown and select the server's current BackgroundRun on startup
-        self.refresh_run_dropdown()
-        current_bg_run = str(read('BackgroundRun'))
-        self._view.run_dropdown.blockSignals(True)
-        if self._view.run_dropdown.findText(current_bg_run) == -1:
-            self._view.run_dropdown.addItem(current_bg_run)
-        self._view.run_dropdown.setCurrentText(current_bg_run)
-        self._view.run_dropdown.blockSignals(False)
-    
-    def show_background_fft(self):
-        # get backg bounds from big roi to pass for set_background
-        rx = max(0, int(self._view.rect_roi.pos().x()))
-        ry = max(0, int(self._view.rect_roi.pos().y()))
-        rw = int(self._view.rect_roi.size().x())
-        rh = int(self._view.rect_roi.size().y())
-        backg_fft, peaks = InterferometryModel.compute_background_fft(
-            self.bg_mean_full[ry:ry + rh, rx:rx + rw]
-        )
+    # --- SERVER -> GUI (triggered by the data-ready event) ---
+    @staticmethod
+    def _levels(arr):
+        finite = arr[np.isfinite(arr)]
+        if finite.size == 0:
+            return -1.0, 1.0
+        lo, hi = float(finite.min()), float(finite.max())
+        return (lo, hi) if hi > lo else (lo - 1.0, lo + 1.0)
 
-        # plot details of backgfft
-        self._view.backg_fft_img.setImage(backg_fft)
-        vmin_fft, vmax_fft = np.min(backg_fft), np.max(backg_fft)
-        self._view.backg_fft_img.setLevels([vmin_fft, vmax_fft])
-        self._view.cb_backg_fft.setLevels((vmin_fft, vmax_fft))
-        fh, fw = backg_fft.shape
-        self._view.p_backg_fft.setLimits(xMin=0, xMax=fw, yMin=0, yMax=fh)
-
-        peak_y, peak_x = peaks[0, 0], peaks[0, 1]
-        self._view.fft_peak_marker.setData([peak_x], [peak_y])
-        radius = self._view.circle_roi.size().x() / 2
-        self._view.circle_roi.setPos([peak_x - radius, peak_y - radius], finish=False)
-
-    # --- READING FROM SERVER (Triggered by Signal) ---
     def update_plots(self, outputs):
+        v = self._view
+
         # Phase Map
         phase_map = outputs['phase_map']
-        self._view.phase_img.setImage(phase_map)
-        vmin_phase, vmax_phase = np.nanmin(phase_map), np.nanmax(phase_map)
-        self._view.phase_img.setLevels([vmin_phase, vmax_phase])
-        self._view.cb_phase.setLevels((vmin_phase, vmax_phase))
-        self._view.p_phase.setLimits(xMin=0, xMax=phase_map.shape[1], yMin=0, yMax=phase_map.shape[0])
-        
+        v.phase_img.setImage(phase_map)
+        lv = self._levels(phase_map)
+        v.phase_img.setLevels(lv)
+        v.cb_phase.setLevels(lv)
+        v.p_phase.setLimits(xMin=0, xMax=phase_map.shape[1], yMin=0, yMax=phase_map.shape[0])
+
         # Abel ROI
         abel_img = outputs['abel_img']
-        self._view.abel_roi_img.setImage(abel_img)
-        vmin_small, vmax_small = np.nanmin(abel_img), np.nanmax(abel_img)
-        self._view.abel_roi_img.setLevels([vmin_small, vmax_small])
-        self._view.cb_small.setLevels((vmin_small, vmax_small))
-        self._view.p_abel_roi.setLimits(xMin=0, xMax=abel_img.shape[1], yMin=0, yMax=abel_img.shape[0])
-        
+        v.abel_roi_img.setImage(abel_img)
+        lv = self._levels(abel_img)
+        v.abel_roi_img.setLevels(lv)
+        v.cb_small.setLevels(lv)
+        v.p_abel_roi.setLimits(xMin=0, xMax=abel_img.shape[1], yMin=0, yMax=abel_img.shape[0])
+
         # 1D Plots
         z = outputs['z_axis']
-        self._view.phase_curve.setData(x=z, y=outputs['phase_1d'])
-        self._view.density_curve.setData(x=z, y=outputs['density_1d'])
+        v.phase_curve.setData(x=z, y=outputs['phase_1d'])
+        v.density_curve.setData(x=z, y=outputs['density_1d'])
 
+        v.shot_label.setText(f"Shot: {outputs['shot']}")
+
+    # --- LABELS ---
     def update_center_line(self):
         roi_pos = self._view.abel_roi.pos()
         roi_size = self._view.abel_roi.size()
@@ -428,11 +468,11 @@ class InterferometryController:
 
 def main():
     app = QtWidgets.QApplication(sys.argv)
-    window = InterferometryWindow() 
+    window = InterferometryWindow()
     window.show()
 
-    controller = InterferometryController(view=window) 
-    
+    controller = InterferometryController(view=window)
+
     sys.exit(app.exec())
 
 if __name__ == '__main__':
