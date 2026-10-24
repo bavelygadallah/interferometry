@@ -22,6 +22,7 @@ class InterferometryModel:
 
     @staticmethod
     def compute_background_fft(cropped_background_image):
+        """Doesn't set bg variables but returns the backg_fft and its peaks"""
         nx = cropped_background_image.shape[1]
         FFT_backg = hp.FFT(cropped_background_image)
         backg_fft = np.log(np.abs(FFT_backg)**2 + 1e-12)
@@ -29,6 +30,7 @@ class InterferometryModel:
         return backg_fft, peaks_backg
 
     def set_background(self, cropped_background_image):
+        """Sets bg variables after FFT (i.e. self.peaks_backg, self.rr0, self.FFT_backg) w/o returning to use in later calc"""
         self.background = cropped_background_image
         self.ny, self.nx = self.background.shape
 
