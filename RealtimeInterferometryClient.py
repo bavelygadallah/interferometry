@@ -237,7 +237,9 @@ class InterferometryController:
         self._write("Live", live)
         self._view.live_button.setText("❚❚  Pause" if live else "▶  Play")
         if not live:
-            # Just switched to Paused: reprocess the last image with current GUI parameters
+            # Just switched to Paused: reprocess the last image with current GUI parameters.
+            # Important bc if camera stopped firing, changed gui interactions, then paused, the
+            # calculations won't be processed as they're delegated to new, unreceived, image.
             self._command("ReprocessNewImage")
 
     def refresh_run_dropdown(self):
@@ -292,11 +294,18 @@ class InterferometryController:
         ry = max(0, int(self._view.rect_roi.pos().y()))
         rw = int(self._view.rect_roi.size().x())
         rh = int(self._view.rect_roi.size().y())
+
+        self._write_multiple([
+            ("CropX", rx),
+            ("CropY", ry),
+            ("CropW", rw),
+            ("CropH", rh)
+        ])
         
-        self._write("CropX", rx)
-        self._write("CropY", ry)
-        self._write("CropW", rw)
-        self._write("CropH", rh)
+        # self._write("CropX", rx)
+        # self._write("CropY", ry)
+        # self._write("CropW", rw)
+        # self._write("CropH", rh)
 
         self.show_background_fft()
         self._command("ReprocessNewImage")
@@ -311,11 +320,18 @@ class InterferometryController:
         ui_mask_x2 = int(roi_pos.x() + roi_size.x())
 
         self._view.small_laser_line.setPos(ui_channel_half_width)
+
+        self._write_multiple([
+            ("LaserLine", ui_laser_line),
+            ("ChannelHalfWidth", ui_channel_half_width),
+            ("AbelMaskX1", ui_mask_x1),
+            ("AbelMaskX2", ui_mask_x2)
+        ])
         
-        self._write("LaserLine", ui_laser_line)
-        self._write("ChannelHalfWidth", ui_channel_half_width)
-        self._write("AbelMaskX1", ui_mask_x1)
-        self._write("AbelMaskX2", ui_mask_x2)
+        # self._write("LaserLine", ui_laser_line)
+        # self._write("ChannelHalfWidth", ui_channel_half_width)
+        # self._write("AbelMaskX1", ui_mask_x1)
+        # self._write("AbelMaskX2", ui_mask_x2)
 
         self._command("ReprocessPlots")
 
@@ -324,6 +340,12 @@ class InterferometryController:
             self.proxy.write_attribute(name, value)
         except tango.DevFailed as e:
             print(f"Writing {name}={value} failed: {e.args[0].desc}")
+
+    def _write_multiple(self, name_val_tuples_list):
+        try:
+            self.proxy.write_attributes(name_val_tuples_list)
+        except tango.DevFailed as e:
+            print(f"Writing multiple attributes failed: {e.args[0].desc}")
         
     def _initialize_startup(self):
         self._view.backg_mean_img.setImage(self.bg_mean_full)

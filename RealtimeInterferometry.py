@@ -44,38 +44,37 @@ class RealtimeInterferometry(ArchivingDevice):
     InterferometryModel and pushes the resulting phase maps and 1D plots to clients.
     """
     # PROTECTED REGION ID(RealtimeInterferometry.class_variable) ENABLED START #
-    def _set_background(self):
-        if self._run_wrong or self._bg_mean_full is None:
-            bg_images = hp.loadImages_run(self._data_folder, self._bg_run)
+    def _set_background(self, bg_run, run_wrong, crop_box, fwhm):
+        if run_wrong or self._bg_mean_full is None:
+            bg_images = hp.loadImages_run(self._data_folder, bg_run)
             if len(bg_images) == 0:
-                self.error_stream(f"No images found for run {self._bg_run}")
+                self.error_stream(f"No images found for run {bg_run}")
                 return
             self._bg_mean_full = hp.MeanImage(bg_images)
-            self._run_wrong = False
 
-        self.model.set_background(self._crop(self._bg_mean_full))
+        self.model.set_background(self._crop(self._bg_mean_full, crop_box))
         if len(self.model.peaks_backg) == 0:
-            self.error_stream(f"Run {self._bg_run} has no FFT fringe peak (dark run?)")
+            self.error_stream(f"Run {bg_run} has no FFT fringe peak (dark run?)")
             return
-        self.model.prepare_filter_and_bg_phase(self._fwhm)
+        self.model.prepare_filter_and_bg_phase(fwhm)
 
-    def _crop(self, img):
-        return img[self._crop_y:self._crop_y + self._crop_h,
-                   self._crop_x:self._crop_x + self._crop_w]
+    @staticmethod
+    def _crop(img, crop_box):
+        cx, cy, cw, ch = crop_box
+        return img[cy:cy + ch, cx:cx + cw]
 
-    def _process(self):
-        """helper func for _process_plots and _process_new_image that calculates output data and pushes"""
+    def _process(self, laser_line, ch_half_width, mask_x1, mask_x2):
+        """Helper func that calculates output data and pushes, using provided parameters."""
         shot = int(self._camera_proxy.read_attribute('ArchivingShotNo').value)
 
         if getattr(self.model, 'subtraction_data', None) is None:
-            self.error_stream(f"Subtraction data not found for shot {shot}.")
             return
 
         outputs = self.model.calculate_plots(
-            laser_line=self._laser_line,
-            channel_half_width=self._channel_half_width,
-            abel_mask_x1=self._abel_mask_x1,
-            abel_mask_x2=self._abel_mask_x2
+            laser_line=laser_line,
+            channel_half_width=ch_half_width,
+            abel_mask_x1=mask_x1,
+            abel_mask_x2=mask_x2
         )
         if outputs is None:
             return
@@ -91,32 +90,54 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def _process_plots(self):
         """Fast Abel ROI updates (skips phase map FFTs)"""
-        with self._lock:    # Make sure writing variables doesn't conflict with processing images & plots
-            try:
-                self._process()
-            except Exception as ex:
-                self.error_stream(f"Error in abel plots: {ex}\n{traceback.format_exc()}")
+        with self._calc_lock:
+
+            with self._param_lock:
+                ll = self._laser_line
+                chw = self._channel_half_width
+                ax1 = self._abel_mask_x1
+                ax2 = self._abel_mask_x2
+        try:
+            self._process(ll, chw, ax1, ax2)
+        except Exception as ex:
+            self.error_stream(f"Error in abel plots: {ex}\n{traceback.format_exc()}")
 
     def _process_new_image(self, img_data):
         """Full pipeline = new image or Crop/FWHM/Run change"""
-        with self._lock:
+        with self._calc_lock:
+            
+            with self._param_lock:
+                bg_wrong = self._bg_wrong
+                run_wrong = self._run_wrong
+                fwhm_wrong = self._fwhm_wrong
+
+                self._bg_wrong = False
+                self._run_wrong = False
+                self._fwhm_wrong = False
+
+                crop_box = (self._crop_x, self._crop_y, self._crop_w, self._crop_h)
+                fwhm = self._fwhm
+                bg_run = self._bg_run
+
+                ll = self._laser_line
+                chw = self._channel_half_width
+                ax1 = self._abel_mask_x1
+                ax2 = self._abel_mask_x2
+
             try:
-                if self._bg_wrong or self._run_wrong:
-                    self._set_background()
-                    self._bg_wrong = False
-                    self._fwhm_wrong = False
-                elif self._fwhm_wrong:
+                if bg_wrong or run_wrong:
+                    self._set_background(bg_run, run_wrong, crop_box, fwhm)
+                elif fwhm_wrong:
                     # Only FWHM changed -> skip set_background FFT and only update filter + bg phase
                     if len(self.model.peaks_backg) > 0:
-                        self.model.prepare_filter_and_bg_phase(self._fwhm)
-                    self._fwhm_wrong = False
+                        self.model.prepare_filter_and_bg_phase(fwhm)
 
                 if getattr(self.model, 'unwrap_background', None) is None:
                     # TODO: add error_stream w/ shot no?
                     return
 
-                self.model.calculate_phase_map(self._crop(img_data))
-                self._process()
+                self.model.calculate_phase_map(self._crop(img_data, crop_box))
+                self._process(ll, chw, ax1, ax2)
             except Exception as ex:
                 self.error_stream(f"Error in new image analysis: {ex}\n{traceback.format_exc()}")
 
@@ -140,7 +161,7 @@ class RealtimeInterferometry(ArchivingDevice):
             self._last_img = img_data
 
             # If server is still busy calculating the previous shot, skip this frame so shots never pile up
-            if self._lock.locked():
+            if self._calc_lock.locked():
                 return
 
             self._process_new_image(img_data)
@@ -217,8 +238,11 @@ class RealtimeInterferometry(ArchivingDevice):
             'phase_1d': np.zeros(10),
             'density_1d': np.zeros(10)
         }
+        
+        self._param_lock = threading.Lock()
+        self._calc_lock = threading.Lock()
 
-        self._lock = threading.Lock()
+        # flags for calculations
         self._bg_wrong = False
         self._fwhm_wrong = False
         self._run_wrong = False
@@ -232,7 +256,7 @@ class RealtimeInterferometry(ArchivingDevice):
         self.model = InterferometryModel()
         try:
             self._run_wrong = True
-            self._set_background()
+            self._set_background(self._bg_run, True, (self._crop_x, self._crop_y, self._crop_w, self._crop_h), self._fwhm)
             self.info_stream("Background images loaded successfully.")
         except Exception as e:
             self.error_stream(f"Failed to load background images: {e}")
@@ -353,40 +377,50 @@ class RealtimeInterferometry(ArchivingDevice):
         self._live = bool(value)
 
     def write_CropX(self, value):
-        self._crop_x = value
-        self._bg_wrong = True
+        with self._param_lock:
+            self._crop_x = value
+            self._bg_wrong = True
 
     def write_CropY(self, value):
-        self._crop_y = value
-        self._bg_wrong = True
+        with self._param_lock:
+            self._crop_y = value
+            self._bg_wrong = True
 
     def write_CropW(self, value):
-        self._crop_w = value
-        self._bg_wrong = True
+        with self._param_lock:
+            self._crop_w = value
+            self._bg_wrong = True
 
     def write_CropH(self, value):
-        self._crop_h = value
-        self._bg_wrong = True
+        with self._param_lock:
+            self._crop_h = value
+            self._bg_wrong = True
 
     def write_LaserLine(self, value):
-        self._laser_line = value
+        with self._param_lock:
+            self._laser_line = value
 
     def write_ChannelHalfWidth(self, value):
-        self._channel_half_width = value
+        with self._param_lock:
+            self._channel_half_width = value
 
     def write_AbelMaskX1(self, value):
-        self._abel_mask_x1 = value
+        with self._param_lock:
+            self._abel_mask_x1 = value
 
     def write_AbelMaskX2(self, value):
-        self._abel_mask_x2 = value
+        with self._param_lock:
+            self._abel_mask_x2 = value
 
     def write_FWHM(self, value):
-        self._fwhm = value
-        self._fwhm_wrong = True
+        with self._param_lock:
+            self._fwhm = value
+            self._fwhm_wrong = True
 
     def write_BackgroundRun(self, value):
-        self._bg_run = value
-        self._run_wrong = True
+        with self._param_lock:
+            self._bg_run = value
+            self._run_wrong = True
 
 
 def main(args=None, **kwargs):
