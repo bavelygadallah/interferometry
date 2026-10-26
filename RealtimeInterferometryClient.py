@@ -104,7 +104,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
             fill=pg.mkBrush(0,0,0,180),
             border=pg.mkPen(color=(0,255,0,180), width=1)
         )
-        self.fwhm_label.setPos(40, 35)
+        self.fwhm_label.setPos(30, 35)
         self.fwhm_label.setParentItem(self.p_backg_fft) # So zooming will keep it in same pos
         self.fwhm_label.setScale(1.2)
 
@@ -133,7 +133,9 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.center_line_roi = pg.InfiniteLine(angle=0, movable=False, 
                                                        pen=pg.mkPen('g', style=QtCore.Qt.PenStyle.DashLine, width=1.2),
                                                        label='Center = {value:.0f}', 
-                                                       labelOpts={'position': 0.85, 'color': 'g'})
+                                                       labelOpts={
+                                                           'position': 0.85, 'color': 'g', 'fill': pg.mkBrush(0, 0, 0, 150)
+                                                        })
         self.p_phase.addItem(self.center_line_roi)
 
         self.abel_label = pg.TextItem(
@@ -147,7 +149,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.abel_label.setScale(1.1)
         self.p_phase.vb.sigResized.connect(
             lambda: self.abel_label.setPos(10, self.p_phase.vb.height() - 10)
-        )   # Qt coordinates measure distance down from the top, so anchor=(0,0) at (40,35) stays
+        )   # Qt coordinates measure distance down from the top, so anchor=(0,0) at (30,35) stays
             # always there while anchor(0,1) at (10, y=vb.height()-10) differs depending on vb height
 
         # Zoomed Abel Bounds
@@ -212,7 +214,8 @@ class TangoReceiver(QtCore.QObject):
             'abel_img': self.proxy.read_attribute('AbelROI_Image').value,
             'z_axis': self.proxy.read_attribute('Z_Axis').value,
             'phase_1d': self.proxy.read_attribute('Phase_1D').value,
-            'density_1d': self.proxy.read_attribute('Density_1D').value
+            'density_1d': self.proxy.read_attribute('Density_1D').value,
+            'shot_info': self.proxy.read_attribute('ShotInfo').value
         }
         
         self.data_sig.emit(outputs)
@@ -414,8 +417,7 @@ class InterferometryController:
         w, h = roi_size.x(), roi_size.y()
         self._view.abel_label.setText(
             f"Abel x: {x1:.0f} - {x2:.0f} px\n"
-            f"Abel y: {y1:.0f} - {y2:.0f} px\n"
-            f"Size: {w:.0f} x {h:.0f} px"
+            f"Abel y: {y1:.0f} - {y2:.0f} px"
         )
 
     # --- READING FROM SERVER ---
@@ -447,6 +449,7 @@ class InterferometryController:
         z = outputs['z_axis']
         self._view.phase_curve.setData(x=z, y=outputs['phase_1d'])
         self._view.density_curve.setData(x=z, y=outputs['density_1d'])
+        self._view.p_density.setTitle(outputs['shot_info'])
 
     def update_background_plots(self, bg_outputs):
         bg_img = bg_outputs['bg_img']

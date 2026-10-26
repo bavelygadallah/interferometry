@@ -74,9 +74,10 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def _process(self, laser_line, ch_half_width, mask_x1, mask_x2):
         """Helper func that calculates output data and pushes, using provided parameters."""
-        shot = int(self._camera_proxy.read_attribute('ArchivingShotNo').value)
+        shot = self._last_shot
 
         if getattr(self.model, 'subtraction_data', None) is None:
+            self.error_stream(f"Subtraction Data is None in shot no {shot} -- plots weren't updated.")
             return
 
         outputs = self.model.calculate_plots(
@@ -93,13 +94,29 @@ class RealtimeInterferometry(ArchivingDevice):
         self.output_data['z_axis'] = outputs['z']
         self.output_data['phase_1d'] = outputs['phase_1d']
         self.output_data['density_1d'] = outputs['density_1d']
+        self.output_data['shot_info'] = self._last_shot_info
 
-        for name in ("PhaseMap", "AbelROI_Image", "Z_Axis", "Phase_1D", "Density_1D"):
+        for name in ("PhaseMap", "AbelROI_Image", "Z_Axis", "Phase_1D", "Density_1D", 'ShotInfo'):
             self.push_data_ready_event(name, shot)
 
     def _set_busy(self, is_busy):
         self._busy = is_busy
         self.push_data_ready_event("Busy", 1 if is_busy else 0)
+
+    def _fetch_camera_image(self):
+        """Reads the latest image and its data from the camera"""
+        try:
+            img_data = self._camera_proxy.read_attribute(self._attr_name).value
+            img_time = self._camera_proxy.read_attribute('ArchivingShotTime').value
+            shot_no = self._camera_proxy.read_attribute('ArchivingShotNo').value
+            run_no = self._camera_proxy.read_attribute('ArchivingRun').value
+        except Exception as ex:
+            self.error_stream(f"Error in fetching image : {ex}")
+
+        self._last_img = img_data
+        self._last_shot = shot_no
+        self._last_shot_info = f"Density Profile (Run: {run_no} | Shot: {shot_no} | Time: {img_time})"
+        return img_data
 
     # Catching events and GUI Interactions
     def _process_plots(self):
@@ -181,24 +198,19 @@ class RealtimeInterferometry(ArchivingDevice):
             return
         if not self._live:
             return  # Paused mode: ignore camera shots
+        
             # TODO: Add refresh to check for last image when on pause:
             # TODO: run, shot and time on density p
             # TODO: flip array not pg
 
-        try:
-            img_data = self._camera_proxy.read_attribute(self._attr_name).value
-            if not isinstance(img_data, np.ndarray) or img_data.ndim != 2:
-                # TODO: add error_stream w/ shot no?
-                return
-            self._last_img = img_data
+        img_data = self._fetch_camera_image()
+        if img_data is None:
+            self.error_stream(f"Error Last Image (shot = {self._last_shot}) is None")
+            return
+        if self._calc_lock.locked():
+            return
+        self._process_new_image(img_data)
 
-            # If server is still busy calculating the previous shot, skip this frame so shots never pile up
-            if self._calc_lock.locked():
-                return
-
-            self._process_new_image(img_data)
-        except Exception as ex:
-            self.error_stream(f"Error reading camera image: {ex}\n{traceback.format_exc()}")
     # PROTECTED REGION END #    //  RealtimeInterferometry.class_variable
 
     # -----------------
@@ -218,6 +230,7 @@ class RealtimeInterferometry(ArchivingDevice):
     # --- OUTPUTS ---
     DataFolder = attribute(dtype='str', access=AttrWriteType.READ)
     Busy = attribute(dtype='bool', access=AttrWriteType.READ)
+    ShotInfo = attribute(dtype='str', access=AttrWriteType.READ)
 
     # 2D Outputs
     PhaseMap = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
@@ -271,6 +284,8 @@ class RealtimeInterferometry(ArchivingDevice):
         self._bg_run = 3
         self._live = True
         self._busy = False
+        self._last_shot = 0
+        self._last_shot_info = "Density Profile (No shot yet)"
 
         # init internal memory for outputs
         self.output_data = {
@@ -281,7 +296,8 @@ class RealtimeInterferometry(ArchivingDevice):
             'density_1d': np.zeros(10),
             'bg_img': np.zeros((10, 10)),
             'bg_fft': np.zeros((10, 10)),
-            'bg_peak': np.array([0, 0], dtype=int)
+            'bg_peak': np.array([0, 0], dtype=int),
+            'shot_info': self._last_shot_info
         }
         
         self._param_lock = threading.Lock()
@@ -295,8 +311,8 @@ class RealtimeInterferometry(ArchivingDevice):
         self._last_img = None
 
         today_str = datetime.now().strftime("%Y%m%d")
-        # self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\{today_str}\camera\probe-interferometer" + "\\"
-        self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\20261022\camera\probe-interferometer" + "\\"
+        self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\{today_str}\camera\probe-interferometer" + "\\"
+        # self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\20261022\camera\probe-interferometer" + "\\"
 
         self.model = InterferometryModel()
         try: 
@@ -311,7 +327,7 @@ class RealtimeInterferometry(ArchivingDevice):
             self.error_stream(f"Failed to load background images: {e}")
 
         # broadcasting outputs
-        for name in ("PhaseMap", "AbelROI_Image", "Phase_1D", "Density_1D", "Z_Axis", "BackgroundFFT", "Busy"):
+        for name in ("PhaseMap", "AbelROI_Image", "Phase_1D", "Density_1D", "Z_Axis", "BackgroundFFT", "Busy", "ShotInfo"):
             self.set_data_ready_event(name, True)
 
         # subscribe to the camera
@@ -387,6 +403,9 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def read_Busy(self):
         return self._busy
+
+    def read_ShotInfo(self): 
+        return self.output_data['shot_info']
 
     # For outputs
     def read_PhaseMap(self):
