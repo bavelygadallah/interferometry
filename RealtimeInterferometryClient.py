@@ -2,10 +2,8 @@ import sys
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtWidgets, QtCore
-
 import tango
 import helpers as hp
-from model import InterferometryModel
 
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
@@ -134,7 +132,8 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.abel_label.setScale(1.1)
         self.p_phase.vb.sigResized.connect(
             lambda: self.abel_label.setPos(10, self.p_phase.vb.height() - 10)
-        )
+        )   # Qt coordinates measure distance down from the top, so anchor=(0,0) at (40,35) stays
+            # always there while anchor(0,1) at (10, y=vb.height()-10) differs depending on vb height
 
         # Zoomed Abel Bounds
         self.p_abel_roi = self.glw.addPlot(row=1, col=0, title="ROI for Abel Inversion")
@@ -169,6 +168,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
 class TangoReceiver(QtCore.QObject):
     """Bridges the Tango network thread to the main GUI thread."""
     data_sig = QtCore.pyqtSignal(dict)
+    bg_sig = QtCore.pyqtSignal(dict)
 
     def __init__(self, device_address):
         super().__init__()
@@ -178,6 +178,9 @@ class TangoReceiver(QtCore.QObject):
             "PhaseMap", # whichever event doesn't matter, they're all (e.g. Phase_1D, Density_1D, etc.) emitted at the same time.
             tango.EventType.DATA_READY_EVENT,
             self._tango_callback
+        )
+        self.bg_event_id = self.proxy.subscribe_event(
+            "BackgroundFFT", tango.EventType.DATA_READY_EVENT, self._bg_callback
         )
 
     def _tango_callback(self, evt):
@@ -195,6 +198,18 @@ class TangoReceiver(QtCore.QObject):
         
         self.data_sig.emit(outputs)
 
+    def _bg_callback(self, evt=None):   # Set default to None to allow bfr events
+        if evt is not None and evt.err:
+            print("Background Tango event error!")
+            return
+        
+        bg_outputs = {
+            'bg_img': self.proxy.read_attribute('BackgroundImage').value,
+            'bg_fft': self.proxy.read_attribute('BackgroundFFT').value,
+            'bg_peak': self.proxy.read_attribute('BackgroundPeak').value
+        }
+        self.bg_sig.emit(bg_outputs)
+
 # --- CONTROLLER ---
 class InterferometryController:
     def __init__(self, view):
@@ -208,6 +223,7 @@ class InterferometryController:
         
         # Connect the bridge's signal to our UI update function
         self.tango_bridge.data_sig.connect(self.update_plots)
+        self.tango_bridge.bg_sig.connect(self.update_background_plots)
 
         # Connect GUI interactions to Tango writers
         self._view.live_button.toggled.connect(self.live_button_toggled)
@@ -222,13 +238,13 @@ class InterferometryController:
         self._view.abel_roi.sigRegionChanged.connect(self.update_center_line)
         self._view.abel_roi.sigRegionChanged.connect(self.update_abel_label)
 
-        initial_run = self.proxy.read_attribute("BackgroundRun").value
-        self.bg_mean_full = hp.MeanImage(hp.loadImages_run(self.folder, initial_run))
-
         self._initialize_startup()
 
         QtWidgets.QApplication.instance().aboutToQuit.connect(
-            lambda: self.proxy.unsubscribe_event(self.tango_bridge.event_id))
+            lambda: [
+                self.proxy.unsubscribe_event(self.tango_bridge.event_id),
+                self.proxy.unsubscribe_event(self.tango_bridge.bg_event_id)
+            ])
 
     # --- WRITING TO SERVER ---
     def live_button_toggled(self, live):
@@ -253,22 +269,8 @@ class InterferometryController:
     def run_selected(self, run_str):
         if not run_str:
             return
-        run_num = int(run_str)
-
-        bg_images = hp.loadImages_run(self.folder, run_num)
-        if len(bg_images) == 0:
-            print(f"No images found for run {run_num}")
-            return
-        self.bg_mean_full = hp.MeanImage(bg_images)
-
-        self._view.backg_mean_img.setImage(self.bg_mean_full)
-        vmin_bg, vmax_bg = np.min(self.bg_mean_full), 4500
-        self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
-        self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
-
-        self._show_background_fft()
-
-        self._write("BackgroundRun", run_num)
+        
+        self._write("BackgroundRun", int(run_str))
         self._command("ReprocessNewImage")
 
     def crop_bounds_changed(self):
@@ -284,7 +286,6 @@ class InterferometryController:
             ("CropH", rh)
         ])
 
-        self._show_background_fft()
         self._command("ReprocessNewImage")
 
     def write_fwhm(self):
@@ -313,17 +314,10 @@ class InterferometryController:
         self._command("ReprocessPlots")
         
     def _initialize_startup(self):
-        self._view.backg_mean_img.setImage(self.bg_mean_full)
-        vmin_bg, vmax_bg = np.min(self.bg_mean_full), 4500
-        self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
-        self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
-        h, w = self.bg_mean_full.shape
-        self._view.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
-
         read = lambda name: self.proxy.read_attribute(name).value
+
         self._view.rect_roi.setPos([read('CropX'), read('CropY')], finish=False)
         self._view.rect_roi.setSize([read('CropW'), read('CropH')], finish=False)
-
         self._view.p_phase.setRange(xRange=(0, read('CropW')), yRange=(0, read('CropH')), padding=0)
 
         fwhm = read('FWHM')
@@ -335,7 +329,6 @@ class InterferometryController:
         self._view.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
         self._view.small_laser_line.setPos(chw)
 
-        self._show_background_fft()
         self.update_fwhm_label()
         self.update_center_line()
         self.update_abel_label()
@@ -349,12 +342,11 @@ class InterferometryController:
         self._view.run_dropdown.setCurrentText(current_bg_run)
         self._view.run_dropdown.blockSignals(False)
 
-        # Sync Play/Pause button with server's Live state
-        live = bool(read('Live'))
-        self._view.live_button.blockSignals(True)
-        self._view.live_button.setChecked(live)
-        self._view.live_button.setText("❚❚  Pause" if live else "▶  Play")
-        self._view.live_button.blockSignals(False)
+        self._write("Live", True)   # always start gui on live=True
+
+        # Tell the server to initialize its background and send it to gui
+        # (this replaces the old manual hp.loadImages_run)
+        self.tango_bridge._bg_callback()    # changed _command(..) with this bc the former will have to wait until live=False
 
     # Helpers
     def _command(self, cmd_name):
@@ -378,31 +370,6 @@ class InterferometryController:
             self.proxy.write_attributes(name_val_tuples_list)
         except tango.DevFailed as e:
             print(f"Writing multiple attributes failed: {e.args[0].desc}")
-
-    def _show_background_fft(self):
-        rx = max(0, int(self._view.rect_roi.pos().x()))
-        ry = max(0, int(self._view.rect_roi.pos().y()))
-        rw = int(self._view.rect_roi.size().x())
-        rh = int(self._view.rect_roi.size().y())
-        backg_fft, peaks = InterferometryModel.compute_background_fft(
-            self.bg_mean_full[ry:ry + rh, rx:rx + rw]
-        )
-
-        self._view.backg_fft_img.setImage(backg_fft)
-        vmin_fft, vmax_fft = np.min(backg_fft), np.max(backg_fft)
-        self._view.backg_fft_img.setLevels([vmin_fft, vmax_fft])
-        self._view.cb_backg_fft.setLevels((vmin_fft, vmax_fft))
-        fh, fw = backg_fft.shape
-        self._view.p_backg_fft.setLimits(xMin=0, xMax=fw, yMin=0, yMax=fh)
-
-        if len(peaks) == 0:
-            self._view.fft_peak_marker.setData([], [])
-            return
-
-        peak_y, peak_x = peaks[0, 0], peaks[0, 1]
-        self._view.fft_peak_marker.setData([peak_x], [peak_y])
-        radius = self._view.circle_roi.size().x() / 2
-        self._view.circle_roi.setPos([peak_x - radius, peak_y - radius], finish=False)
 
     # --- GUI IMMEDIATE CHANGES ---
     def update_center_line(self):
@@ -447,6 +414,33 @@ class InterferometryController:
         z = outputs['z_axis']
         self._view.phase_curve.setData(x=z, y=outputs['phase_1d'])
         self._view.density_curve.setData(x=z, y=outputs['density_1d'])
+
+    def update_background_plots(self, bg_outputs):
+        bg_img = bg_outputs['bg_img']
+        self._view.backg_mean_img.setImage(bg_img)
+        vmin_bg, vmax_bg = np.nanmin(bg_img), 4500  # set max to 4500 manually bc max is typically much higher and you won't see a thing.
+        self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
+        self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
+        h, w = bg_img.shape
+        self._view.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
+
+        backg_fft = bg_outputs['bg_fft']
+        self._view.backg_fft_img.setImage(backg_fft)
+        vmin_fft, vmax_fft = np.nanmin(backg_fft), np.nanmax(backg_fft)
+        self._view.backg_fft_img.setLevels([vmin_fft, vmax_fft])
+        self._view.cb_backg_fft.setLevels((vmin_fft, vmax_fft))
+        fh, fw = backg_fft.shape
+        self._view.p_backg_fft.setLimits(xMin=0, xMax=fw, yMin=0, yMax=fh)
+
+        peaks = bg_outputs['bg_peak']
+        if len(peaks) < 2:
+            self._view.fft_peak_marker.setData([], [])
+            return
+
+        peak_x, peak_y = peaks[0], peaks[1]
+        self._view.fft_peak_marker.setData([peak_x], [peak_y])
+        radius = self._view.circle_roi.size().x() / 2
+        self._view.circle_roi.setPos([peak_x - radius, peak_y - radius], finish=False)
 
 def main():
     app = QtWidgets.QApplication(sys.argv)

@@ -53,9 +53,17 @@ class RealtimeInterferometry(ArchivingDevice):
             self._bg_mean_full = hp.MeanImage(bg_images)
 
         self.model.set_background(self._crop(self._bg_mean_full, crop_box))
+
+        self.output_data['bg_img'] = self._bg_mean_full
+        self.output_data['bg_fft'] = self.model.backg_fft
         if len(self.model.peaks_backg) == 0:
+            self.output_data['bg_peak'] = np.array([], dtype=int)
+            self.push_data_ready_event("BackgroundFFT", 0)
             self.error_stream(f"Run {bg_run} has no FFT fringe peak (dark run?)")
             return
+        self.output_data['bg_peak'] = np.array([self.model.peaks_backg[0, 1], self.model.peaks_backg[0, 0]], dtype=int)
+        self.push_data_ready_event("BackgroundFFT", 0)
+        
         self.model.prepare_filter_and_bg_phase(fwhm)
 
     @staticmethod
@@ -89,7 +97,7 @@ class RealtimeInterferometry(ArchivingDevice):
             self.push_data_ready_event(name, shot)
 
     def _process_plots(self):
-        """Fast Abel ROI updates (skips phase map FFTs)"""
+        """Fast Abel ROI updates (skips phase map FFTs) and only called by GUI Abel interactions"""
         with self._calc_lock:
 
             with self._param_lock:
@@ -103,47 +111,57 @@ class RealtimeInterferometry(ArchivingDevice):
             self.error_stream(f"Error in abel plots: {ex}\n{traceback.format_exc()}")
 
     def _process_new_image(self, img_data):
-        """Full pipeline = new image or Crop/FWHM/Run change"""
+        """Full pipeline: new image or Crop/FWHM/Run change"""
         with self._calc_lock:
-            
-            with self._param_lock:
-                bg_wrong = self._bg_wrong
-                run_wrong = self._run_wrong
-                fwhm_wrong = self._fwhm_wrong
+            while True:
+                with self._param_lock:
+                    bg_wrong = self._bg_wrong
+                    run_wrong = self._run_wrong
+                    fwhm_wrong = self._fwhm_wrong
 
-                self._bg_wrong = False
-                self._run_wrong = False
-                self._fwhm_wrong = False
+                    self._bg_wrong = False
+                    self._run_wrong = False
+                    self._fwhm_wrong = False
 
-                crop_box = (self._crop_x, self._crop_y, self._crop_w, self._crop_h)
-                fwhm = self._fwhm
-                bg_run = self._bg_run
+                    crop_box = (self._crop_x, self._crop_y, self._crop_w, self._crop_h)
+                    fwhm = self._fwhm
+                    bg_run = self._bg_run
+                    live_mode = self._live
 
-                ll = self._laser_line
-                chw = self._channel_half_width
-                ax1 = self._abel_mask_x1
-                ax2 = self._abel_mask_x2
+                    ll = self._laser_line
+                    chw = self._channel_half_width
+                    ax1 = self._abel_mask_x1
+                    ax2 = self._abel_mask_x2
 
-            try:
-                if bg_wrong or run_wrong:
-                    self._set_background(bg_run, run_wrong, crop_box, fwhm)
-                elif fwhm_wrong:
-                    # Only FWHM changed -> skip set_background FFT and only update filter + bg phase
-                    if len(self.model.peaks_backg) > 0:
-                        self.model.prepare_filter_and_bg_phase(fwhm)
+                try:
+                    if bg_wrong or run_wrong:
+                        self._set_background(bg_run, run_wrong, crop_box, fwhm)
+                    elif fwhm_wrong:
+                        # Only FWHM changed -> skip set_background FFT and only update filter + bg phase
+                        if len(self.model.peaks_backg) > 0:
+                            self.model.prepare_filter_and_bg_phase(fwhm)
 
-                if getattr(self.model, 'unwrap_background', None) is None:
-                    # TODO: add error_stream w/ shot no?
-                    return
+                    # NOW check if we actually have a laser image to do phase maps on (c.f. ReprocessNewImage)
+                    if img_data is None:
+                        # No image yet (e.g. startup): break cleanly w/o phase calculation
+                        break
 
-                self.model.calculate_phase_map(self._crop(img_data, crop_box))
-                self._process(ll, chw, ax1, ax2)
-            except Exception as ex:
-                self.error_stream(f"Error in new image analysis: {ex}\n{traceback.format_exc()}")
+                    if getattr(self.model, 'unwrap_background', None) is not None:
+                        self.model.calculate_phase_map(self._crop(img_data, crop_box))
+                        self._process(ll, chw, ax1, ax2)
+                except Exception as ex:
+                    self.error_stream(f"Error in new image analysis: {ex}")
+                    break
+
+                if live_mode:
+                    break   # In Live mode, let the next camera trigger handle new changes (no need to loop)
+
+                with self._param_lock:
+                    if not (self._bg_wrong or self._run_wrong or self._fwhm_wrong):
+                        break
 
     @DebugIt()
     def image_callback(self, evt):
-        """Triggered when camera has a new image."""
         if evt.err:
             self.error_stream(f"Camera event error: {evt.err}")
             return
@@ -183,28 +201,35 @@ class RealtimeInterferometry(ArchivingDevice):
     # Attributes
     # ----------
 
+    # --- OUTPUTS ---
     DataFolder = attribute(dtype='str', access=AttrWriteType.READ)
-    Live = attribute(dtype='bool', access=AttrWriteType.READ_WRITE)
 
     # 2D Outputs
     PhaseMap = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
     AbelROI_Image = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
+
+    BackgroundImage = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
+    BackgroundFFT = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
+    BackgroundPeak = attribute(dtype=('int',), max_dim_x=2) # Will store [x, y]
 
     # 1D Outputs
     Z_Axis = attribute(dtype=('float32',), max_dim_x=4000)
     Phase_1D = attribute(dtype=('float32',), max_dim_x=4000)
     Density_1D = attribute(dtype=('float32',), max_dim_x=4000)
 
-    # Inputs
+    # --- I/O ---
     CropX = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     CropY = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     CropW = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     CropH = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+
     LaserLine = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     ChannelHalfWidth = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     AbelMaskX1 = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     AbelMaskX2 = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
     FWHM = attribute(dtype='float', access=AttrWriteType.READ_WRITE)
+
+    Live = attribute(dtype='bool', access=AttrWriteType.READ_WRITE)
     BackgroundRun = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
 
     # ---------------
@@ -220,6 +245,7 @@ class RealtimeInterferometry(ArchivingDevice):
         self.set_state(DevState.INIT)
 
         # init starting params
+        # Note that here we init the server params, which might differ from gui's inits if server stayed on.
         self._crop_x, self._crop_y = 0, 0
         self._crop_w, self._crop_h = 1800, 900
         self._laser_line = 340
@@ -236,13 +262,16 @@ class RealtimeInterferometry(ArchivingDevice):
             'abel_img': np.zeros((10, 10)),
             'z_axis': np.zeros(10),
             'phase_1d': np.zeros(10),
-            'density_1d': np.zeros(10)
+            'density_1d': np.zeros(10),
+            'bg_img': np.zeros((10, 10)),
+            'bg_fft': np.zeros((10, 10)),
+            'bg_peak': np.array([0, 0], dtype=int)
         }
         
         self._param_lock = threading.Lock()
         self._calc_lock = threading.Lock()
 
-        # flags for calculations
+        # flags for calculations (set to false bc _set_background() calculates them below)
         self._bg_wrong = False
         self._fwhm_wrong = False
         self._run_wrong = False
@@ -254,15 +283,19 @@ class RealtimeInterferometry(ArchivingDevice):
         self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\20261022\camera\probe-interferometer" + "\\"
 
         self.model = InterferometryModel()
-        try:
-            self._run_wrong = True
-            self._set_background(self._bg_run, True, (self._crop_x, self._crop_y, self._crop_w, self._crop_h), self._fwhm)
+        try: 
+            self._set_background(
+                self._bg_run,
+                True,   # using it for self._run_wrong and true for _set_background() below to also load run images.
+                (self._crop_x, self._crop_y, self._crop_w, self._crop_h),
+                self._fwhm
+            )
             self.info_stream("Background images loaded successfully.")
         except Exception as e:
             self.error_stream(f"Failed to load background images: {e}")
 
         # broadcasting outputs
-        for name in ("PhaseMap", "AbelROI_Image", "Phase_1D", "Density_1D", "Z_Axis"):
+        for name in ("PhaseMap", "AbelROI_Image", "Phase_1D", "Density_1D", "Z_Axis", "BackgroundFFT"):
             self.set_data_ready_event(name, True)
 
         # subscribe to the camera
@@ -305,12 +338,23 @@ class RealtimeInterferometry(ArchivingDevice):
     @command
     def ReprocessNewImage(self):
         """Re-run analysis on the last camera image"""
-        if self._last_img is not None:
-            threading.Thread(target=self._process_new_image, args=(self._last_img,), daemon=True).start()
+        # Removed the 'if self._last_img is not None:' condition.
+        # The bug was loading on Play without firing: Changing run won't go through the reprocess
+        # bc image is None. This bug wasn't there bfr delegating all calcs to server change bc gui was
+        # already getting back_mean image and doing FFT calcs when run changes.
+
+        # Added if clause below to solve 'queuing' bug: if roi is dragged 5 times during a calculation,
+        # 5 threads are spawned below that do the calculation again 5 times even though the required 
+        # value was on the last drag. Suplement the 'no-extra spawning' with a while loop in process_new_image()
+        if self._calc_lock.locked():
+            return
+        threading.Thread(target=self._process_new_image, args=(self._last_img,), daemon=True).start()
 
     @command
     def ReprocessPlots(self):
         """Re-run only the Abel/plot step on the last phase map (Abel box changes)."""
+        # A similar while True logic and skipping multi-threading on _process_plots like above in
+        # reprocess_new_image isn't needed bc it's already fast 
         if self._last_img is not None:
             threading.Thread(target=self._process_plots, daemon=True).start()
 
@@ -340,6 +384,15 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def read_Density_1D(self):
         return self.output_data['density_1d']
+
+    def read_BackgroundImage(self):
+        return self.output_data['bg_img']
+
+    def read_BackgroundFFT(self):
+        return self.output_data['bg_fft']
+
+    def read_BackgroundPeak(self):
+        return self.output_data['bg_peak']
 
     # For inputs
     def read_CropX(self):
