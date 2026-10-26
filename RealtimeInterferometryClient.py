@@ -36,6 +36,9 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.live_button.setMinimumWidth(110)
         top_bar.addWidget(self.live_button)
         top_bar.addSpacing(20)
+        self.status_label = QtWidgets.QLabel("● Server: Ready")
+        top_bar.addWidget(self.status_label)
+        top_bar.addSpacing(20)
         top_bar.addWidget(QtWidgets.QLabel("Background Run (Finished):"))
         self.run_dropdown = RunComboBox()
         top_bar.addWidget(self.run_dropdown)
@@ -94,7 +97,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         ch = self.circle_roi.getHandles()[0]
         ch.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor)
         self.p_backg_fft.addItem(self.circle_roi)
-        self.fwhm_label = pg.TextItem(text="arbitrary text..", color='r', anchor=(0, 0))
+        self.fwhm_label = pg.TextItem(
+            text="arbitrary text..", 
+            color='w', 
+            anchor=(0, 0),
+            fill=pg.mkBrush(0,0,0,180),
+            border=pg.mkPen(color=(0,255,0,180), width=1)
+        )
         self.fwhm_label.setPos(40, 35)
         self.fwhm_label.setParentItem(self.p_backg_fft) # So zooming will keep it in same pos
         self.fwhm_label.setScale(1.2)
@@ -109,7 +118,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.cb_phase = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_phase.setImageItem(self.phase_img, insert_in=self.p_phase)
         
-        self.abel_roi = pg.ROI([10, 220], [1780, 240], pen=pg.mkPen(color=(0, 255, 0, 150), width=2), hoverPen=pg.mkPen('y', width=3))
+        self.abel_roi = pg.ROI([10, 220], [1780, 240], pen=pg.mkPen(color=(0, 255, 0, 255), width=2), hoverPen=pg.mkPen('y', width=3))
         self.abel_roi.handleSize = 5
         self.p_phase.addItem(self.abel_roi)
         rh1 = self.abel_roi.addScaleHandle([0, 0.5], [1, 0.5])
@@ -127,7 +136,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
                                                        labelOpts={'position': 0.85, 'color': 'g'})
         self.p_phase.addItem(self.center_line_roi)
 
-        self.abel_label = pg.TextItem(text="Arbitrary text..", color='g', anchor=(0, 1))
+        self.abel_label = pg.TextItem(
+            text="Arbitrary text..",
+            color='w',
+            anchor=(0, 1),
+            fill=pg.mkBrush(0, 0, 0, 180),
+            border=pg.mkPen(color=(0, 255, 0, 180), width=1)
+        )
         self.abel_label.setParentItem(self.p_phase.vb)
         self.abel_label.setScale(1.1)
         self.p_phase.vb.sigResized.connect(
@@ -169,6 +184,7 @@ class TangoReceiver(QtCore.QObject):
     """Bridges the Tango network thread to the main GUI thread."""
     data_sig = QtCore.pyqtSignal(dict)
     bg_sig = QtCore.pyqtSignal(dict)
+    busy_sig = QtCore.pyqtSignal(bool)
 
     def __init__(self, device_address):
         super().__init__()
@@ -181,6 +197,9 @@ class TangoReceiver(QtCore.QObject):
         )
         self.bg_event_id = self.proxy.subscribe_event(
             "BackgroundFFT", tango.EventType.DATA_READY_EVENT, self._bg_callback
+        )
+        self.busy_event_id = self.proxy.subscribe_event(
+            "Busy", tango.EventType.DATA_READY_EVENT, self._busy_callback
         )
 
     def _tango_callback(self, evt):
@@ -210,6 +229,11 @@ class TangoReceiver(QtCore.QObject):
         }
         self.bg_sig.emit(bg_outputs)
 
+    def _busy_callback(self, evt):
+        if evt.err:
+            return
+        self.busy_sig.emit(bool(evt.ctr))
+
 # --- CONTROLLER ---
 class InterferometryController:
     def __init__(self, view):
@@ -224,6 +248,7 @@ class InterferometryController:
         # Connect the bridge's signal to our UI update function
         self.tango_bridge.data_sig.connect(self.update_plots)
         self.tango_bridge.bg_sig.connect(self.update_background_plots)
+        self.tango_bridge.busy_sig.connect(self.update_status_label)
 
         # Connect GUI interactions to Tango writers
         self._view.live_button.toggled.connect(self.live_button_toggled)
@@ -243,7 +268,8 @@ class InterferometryController:
         QtWidgets.QApplication.instance().aboutToQuit.connect(
             lambda: [
                 self.proxy.unsubscribe_event(self.tango_bridge.event_id),
-                self.proxy.unsubscribe_event(self.tango_bridge.bg_event_id)
+                self.proxy.unsubscribe_event(self.tango_bridge.bg_event_id),
+                self.proxy.unsubscribe_event(self.tango_bridge.busy_event_id)
             ])
 
     # --- WRITING TO SERVER ---
@@ -441,6 +467,12 @@ class InterferometryController:
         self._view.fft_peak_marker.setData([peak_x], [peak_y])
         radius = self._view.circle_roi.size().x() / 2
         self._view.circle_roi.setPos([peak_x - radius, peak_y - radius], finish=False)
+
+    def update_status_label(self, is_busy):
+        if is_busy:
+            self._view.status_label.setText("⏳ Server: Calculating...")
+        else:
+            self._view.status_label.setText("● Server: Ready")
 
 def main():
     app = QtWidgets.QApplication(sys.argv)

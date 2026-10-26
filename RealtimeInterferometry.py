@@ -44,6 +44,7 @@ class RealtimeInterferometry(ArchivingDevice):
     InterferometryModel and pushes the resulting phase maps and 1D plots to clients.
     """
     # PROTECTED REGION ID(RealtimeInterferometry.class_variable) ENABLED START #
+    # Helpers
     def _set_background(self, bg_run, run_wrong, crop_box, fwhm):
         if run_wrong or self._bg_mean_full is None:
             bg_images = hp.loadImages_run(self._data_folder, bg_run)
@@ -96,69 +97,82 @@ class RealtimeInterferometry(ArchivingDevice):
         for name in ("PhaseMap", "AbelROI_Image", "Z_Axis", "Phase_1D", "Density_1D"):
             self.push_data_ready_event(name, shot)
 
+    def _set_busy(self, is_busy):
+        self._busy = is_busy
+        self.push_data_ready_event("Busy", 1 if is_busy else 0)
+
+    # Catching events and GUI Interactions
     def _process_plots(self):
         """Fast Abel ROI updates (skips phase map FFTs) and only called by GUI Abel interactions"""
         with self._calc_lock:
-
-            with self._param_lock:
-                ll = self._laser_line
-                chw = self._channel_half_width
-                ax1 = self._abel_mask_x1
-                ax2 = self._abel_mask_x2
-        try:
-            self._process(ll, chw, ax1, ax2)
-        except Exception as ex:
-            self.error_stream(f"Error in abel plots: {ex}\n{traceback.format_exc()}")
-
-    def _process_new_image(self, img_data):
-        """Full pipeline: new image or Crop/FWHM/Run change"""
-        with self._calc_lock:
-            while True:
+            self._set_busy(True)
+            try:
                 with self._param_lock:
-                    bg_wrong = self._bg_wrong
-                    run_wrong = self._run_wrong
-                    fwhm_wrong = self._fwhm_wrong
-
-                    self._bg_wrong = False
-                    self._run_wrong = False
-                    self._fwhm_wrong = False
-
-                    crop_box = (self._crop_x, self._crop_y, self._crop_w, self._crop_h)
-                    fwhm = self._fwhm
-                    bg_run = self._bg_run
-                    live_mode = self._live
-
                     ll = self._laser_line
                     chw = self._channel_half_width
                     ax1 = self._abel_mask_x1
                     ax2 = self._abel_mask_x2
-
                 try:
-                    if bg_wrong or run_wrong:
-                        self._set_background(bg_run, run_wrong, crop_box, fwhm)
-                    elif fwhm_wrong:
-                        # Only FWHM changed -> skip set_background FFT and only update filter + bg phase
-                        if len(self.model.peaks_backg) > 0:
-                            self.model.prepare_filter_and_bg_phase(fwhm)
-
-                    # NOW check if we actually have a laser image to do phase maps on (c.f. ReprocessNewImage)
-                    if img_data is None:
-                        # No image yet (e.g. startup): break cleanly w/o phase calculation
-                        break
-
-                    if getattr(self.model, 'unwrap_background', None) is not None:
-                        self.model.calculate_phase_map(self._crop(img_data, crop_box))
-                        self._process(ll, chw, ax1, ax2)
+                    self._process(ll, chw, ax1, ax2)
                 except Exception as ex:
-                    self.error_stream(f"Error in new image analysis: {ex}")
-                    break
+                    self.error_stream(f"Error in abel plots: {ex}\n{traceback.format_exc()}")
+            finally:
+                self._set_busy(False)
+            
+    def _process_new_image(self, img_data):
+        """Full pipeline: new image or Crop/FWHM/Run change"""
+        with self._calc_lock:
+            self._set_busy(True)
+            try:
+                while True:
+                    with self._param_lock:
+                        bg_wrong = self._bg_wrong
+                        run_wrong = self._run_wrong
+                        fwhm_wrong = self._fwhm_wrong
 
-                if live_mode:
-                    break   # In Live mode, let the next camera trigger handle new changes (no need to loop)
+                        self._bg_wrong = False
+                        self._run_wrong = False
+                        self._fwhm_wrong = False
 
-                with self._param_lock:
-                    if not (self._bg_wrong or self._run_wrong or self._fwhm_wrong):
+                        crop_box = (self._crop_x, self._crop_y, self._crop_w, self._crop_h)
+                        fwhm = self._fwhm
+                        bg_run = self._bg_run
+                        live_mode = self._live
+
+                        ll = self._laser_line
+                        chw = self._channel_half_width
+                        ax1 = self._abel_mask_x1
+                        ax2 = self._abel_mask_x2
+
+                    try:
+                        if bg_wrong or run_wrong:
+                            self._set_background(bg_run, run_wrong, crop_box, fwhm)
+                        elif fwhm_wrong:
+                            # Only FWHM changed -> skip set_background FFT and only update filter + bg phase
+                            if len(self.model.peaks_backg) > 0:
+                                self.model.prepare_filter_and_bg_phase(fwhm)
+
+                        # NOW check if we actually have a laser image to do phase maps on (c.f. ReprocessNewImage)
+                        if img_data is None:
+                            # No image yet (e.g. startup): break cleanly w/o phase calculation
+                            break
+
+                        if getattr(self.model, 'unwrap_background', None) is not None:
+                            self.model.calculate_phase_map(self._crop(img_data, crop_box))
+                            self._process(ll, chw, ax1, ax2)
+                    except Exception as ex:
+                        self.error_stream(f"Error in new image analysis: {ex}")
                         break
+
+                    if live_mode:
+                        break   # In Live mode, let the next camera trigger handle new changes (no need to loop)
+
+                    with self._param_lock:
+                        if not (self._bg_wrong or self._run_wrong or self._fwhm_wrong):
+                            break
+            finally:
+                self._set_busy(False)
+
 
     @DebugIt()
     def image_callback(self, evt):
@@ -203,6 +217,7 @@ class RealtimeInterferometry(ArchivingDevice):
 
     # --- OUTPUTS ---
     DataFolder = attribute(dtype='str', access=AttrWriteType.READ)
+    Busy = attribute(dtype='bool', access=AttrWriteType.READ)
 
     # 2D Outputs
     PhaseMap = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
@@ -255,6 +270,7 @@ class RealtimeInterferometry(ArchivingDevice):
         self._fwhm = 15.0
         self._bg_run = 3
         self._live = True
+        self._busy = False
 
         # init internal memory for outputs
         self.output_data = {
@@ -295,7 +311,7 @@ class RealtimeInterferometry(ArchivingDevice):
             self.error_stream(f"Failed to load background images: {e}")
 
         # broadcasting outputs
-        for name in ("PhaseMap", "AbelROI_Image", "Phase_1D", "Density_1D", "Z_Axis", "BackgroundFFT"):
+        for name in ("PhaseMap", "AbelROI_Image", "Phase_1D", "Density_1D", "Z_Axis", "BackgroundFFT", "Busy"):
             self.set_data_ready_event(name, True)
 
         # subscribe to the camera
@@ -368,6 +384,9 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def read_Live(self):
         return self._live
+
+    def read_Busy(self):
+        return self._busy
 
     # For outputs
     def read_PhaseMap(self):
