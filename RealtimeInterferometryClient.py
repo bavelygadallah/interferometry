@@ -328,8 +328,6 @@ class InterferometryController:
         ui_mask_x1 = max(0, int(roi_pos.x()))
         ui_mask_x2 = int(roi_pos.x() + roi_size.x())
 
-        self._view.small_laser_line.setPos(ui_channel_half_width)
-
         self._write_multiple([
             ("LaserLine", ui_laser_line),
             ("ChannelHalfWidth", ui_channel_half_width),
@@ -353,7 +351,6 @@ class InterferometryController:
         x1, x2 = read('AbelMaskX1'), read('AbelMaskX2')
         self._view.abel_roi.setPos([x1, ll - chw], finish=False)
         self._view.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
-        self._view.small_laser_line.setPos(chw)
 
         self.update_fwhm_label()
         self.update_center_line()
@@ -436,6 +433,16 @@ class InterferometryController:
         self._view.abel_roi_img.setLevels([vmin_small, vmax_small])
         self._view.cb_small.setLevels((vmin_small, vmax_small))
         self._view.p_abel_roi.setLimits(xMin=0, xMax=abel_img.shape[1], yMin=0, yMax=abel_img.shape[0])
+
+        abel_img = outputs['abel_img']
+        self._view.abel_roi_img.setImage(abel_img)
+        vmin_small, vmax_small = np.nanmin(abel_img), np.nanmax(abel_img)
+        self._view.abel_roi_img.setLevels([vmin_small, vmax_small])
+        self._view.cb_small.setLevels((vmin_small, vmax_small))
+        ah, aw = abel_img.shape
+        self._view.p_abel_roi.setLimits(xMin=0, xMax=aw, yMin=0, yMax=ah)
+        self._view.p_abel_roi.setRange(xRange=(0, aw), yRange=(0, ah), padding=0)
+        self._view.small_laser_line.setPos(ah / 2.0)
         
         z = outputs['z_axis']
         self._view.phase_curve.setData(x=z, y=outputs['phase_1d'])

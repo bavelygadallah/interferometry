@@ -56,7 +56,7 @@ def get_finished_runs(folder):
     return sorted(runs)
     
 
-def loadImages_run(folder, run):
+def loadImages_run(folder, run, max_images=5):
     '''
         Loads all images in a given folder into numpy arrays.
     
@@ -70,7 +70,7 @@ def loadImages_run(folder, run):
     images = []
     searchstr = f'*_*_*_{str(run)}__*.png'
 
-    file_paths = sorted(Path(folder).glob(searchstr))
+    file_paths = sorted(Path(folder).glob(searchstr))[-max_images:]
 
     for path in file_paths:
         img = imageio.imread(path)
