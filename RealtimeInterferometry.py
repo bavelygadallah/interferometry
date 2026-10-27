@@ -72,7 +72,7 @@ class RealtimeInterferometry(ArchivingDevice):
         cx, cy, cw, ch = crop_box
         return img[cy:cy + ch, cx:cx + cw]
 
-    def _process(self, laser_line, ch_half_width, mask_x1, mask_x2):
+    def _process(self, laser_line, ch_half_width, mask_x1, mask_x2, upper):
         """Helper func that calculates output data and pushes, using provided parameters."""
         shot = self._last_shot
 
@@ -84,7 +84,8 @@ class RealtimeInterferometry(ArchivingDevice):
             laser_line=laser_line,
             channel_half_width=ch_half_width,
             abel_mask_x1=mask_x1,
-            abel_mask_x2=mask_x2
+            abel_mask_x2=mask_x2,
+            upper=upper
         )
         if outputs is None:
             return
@@ -107,11 +108,14 @@ class RealtimeInterferometry(ArchivingDevice):
         """Reads the latest image and its data from the camera"""
         try:
             img_data = self._camera_proxy.read_attribute(self._attr_name).value
+            if not isinstance(img_data, np.ndarray) or img_data.ndim != 2:
+                return None
             img_time = self._camera_proxy.read_attribute('ArchivingShotTime').value
             shot_no = self._camera_proxy.read_attribute('ArchivingShotNo').value
             run_no = self._camera_proxy.read_attribute('ArchivingRun').value
         except Exception as ex:
             self.error_stream(f"Error in fetching image : {ex}")
+            return None
 
         self._last_img = img_data
         self._last_shot = shot_no
@@ -129,8 +133,9 @@ class RealtimeInterferometry(ArchivingDevice):
                     chw = self._channel_half_width
                     ax1 = self._abel_mask_x1
                     ax2 = self._abel_mask_x2
+                    upper = self._upper_channel
                 try:
-                    self._process(ll, chw, ax1, ax2)
+                    self._process(ll, chw, ax1, ax2, upper)
                 except Exception as ex:
                     self.error_stream(f"Error in abel plots: {ex}\n{traceback.format_exc()}")
             finally:
@@ -155,6 +160,7 @@ class RealtimeInterferometry(ArchivingDevice):
                         fwhm = self._fwhm
                         bg_run = self._bg_run
                         live_mode = self._live
+                        upper = self._upper_channel
 
                         ll = self._laser_line
                         chw = self._channel_half_width
@@ -176,7 +182,7 @@ class RealtimeInterferometry(ArchivingDevice):
 
                         if getattr(self.model, 'unwrap_background', None) is not None:
                             self.model.calculate_phase_map(self._crop(img_data, crop_box))
-                            self._process(ll, chw, ax1, ax2)
+                            self._process(ll, chw, ax1, ax2, upper)
                     except Exception as ex:
                         self.error_stream(f"Error in new image analysis: {ex}")
                         break
@@ -231,6 +237,7 @@ class RealtimeInterferometry(ArchivingDevice):
     DataFolder = attribute(dtype='str', access=AttrWriteType.READ)
     Busy = attribute(dtype='bool', access=AttrWriteType.READ)
     ShotInfo = attribute(dtype='str', access=AttrWriteType.READ)
+    FinishedRuns = attribute(dtype=('int',), max_dim_x=10000, access=AttrWriteType.READ)
 
     # 2D Outputs
     PhaseMap = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
@@ -259,6 +266,7 @@ class RealtimeInterferometry(ArchivingDevice):
 
     Live = attribute(dtype='bool', access=AttrWriteType.READ_WRITE)
     BackgroundRun = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
+    UpperChannel = attribute(dtype='bool', access=AttrWriteType.READ_WRITE)
 
     # ---------------
     # General methods
@@ -286,6 +294,7 @@ class RealtimeInterferometry(ArchivingDevice):
         self._busy = False
         self._last_shot = 0
         self._last_shot_info = "Density Profile (No shot yet)"
+        self._upper_channel = True
 
         # init internal memory for outputs
         self.output_data = {
@@ -390,6 +399,18 @@ class RealtimeInterferometry(ArchivingDevice):
         if self._last_img is not None:
             threading.Thread(target=self._process_plots, daemon=True).start()
 
+    @command
+    def RefreshLastImage(self):
+        """Pulls the latest image from the camera proxy on demand and runs analysis (used in Pause mode)."""
+        if self._calc_lock.locked():
+            return
+        try:
+            img_data = self._fetch_camera_image()
+            if img_data is not None:
+                threading.Thread(target=self._process_new_image, args=(img_data,), daemon=True).start()
+        except Exception as ex:
+            self.error_stream(f"Error refreshing camera image: {ex}\n{traceback.format_exc()}")
+
     # ------------------
     # Attributes methods
     # ------------------
@@ -432,6 +453,10 @@ class RealtimeInterferometry(ArchivingDevice):
     def read_BackgroundPeak(self):
         return self.output_data['bg_peak']
 
+    def read_FinishedRuns(self):
+        runs = hp.get_finished_runs(self._data_folder)
+        return np.array(runs, dtype=int)
+
     # For inputs
     def read_CropX(self):
         return self._crop_x
@@ -462,6 +487,9 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def read_BackgroundRun(self):
         return self._bg_run
+
+    def read_UpperChannel(self):
+        return self._upper_channel
 
     # --- Write methods ---
     def write_Live(self, value):
@@ -512,6 +540,10 @@ class RealtimeInterferometry(ArchivingDevice):
         with self._param_lock:
             self._bg_run = value
             self._run_wrong = True
+
+    def write_UpperChannel(self, value):
+        with self._param_lock:
+            self._upper_channel = bool(value)
 
 
 def main(args=None, **kwargs):

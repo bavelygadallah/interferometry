@@ -41,7 +41,7 @@ def get_finished_runs(folder):
                         run_num = int(parts[3])
                         runs.add(run_num)
                         # Because filenames start with YYYYMMDD_HHMMSSmmm,
-                        # string comparison directly gives the newest file!
+                        # string comparison directly gives the newest file
                         if name > latest_filename:
                             latest_filename = name
                             latest_run = run_num

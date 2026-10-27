@@ -3,7 +3,6 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtWidgets, QtCore
 import tango
-import helpers as hp
 
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
@@ -29,20 +28,35 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         central_widget.setLayout(self._general_layout)
         self.setCentralWidget(central_widget)
 
+        # top bar layout
         top_bar = QtWidgets.QHBoxLayout()
+
         self.live_button = QtWidgets.QPushButton("❚❚  Pause")
         self.live_button.setCheckable(True)
         self.live_button.setChecked(True)
         self.live_button.setMinimumWidth(110)
         top_bar.addWidget(self.live_button)
         top_bar.addSpacing(20)
-        self.status_label = QtWidgets.QLabel("● Server: Ready")
-        top_bar.addWidget(self.status_label)
-        top_bar.addSpacing(20)
+
         top_bar.addWidget(QtWidgets.QLabel("Background Run (Finished):"))
         self.run_dropdown = RunComboBox()
         top_bar.addWidget(self.run_dropdown)
+        top_bar.addSpacing(20)
+
+        top_bar.addWidget(QtWidgets.QLabel("Channel:"))
+        self.channel_dropdown = QtWidgets.QComboBox()
+        self.channel_dropdown.addItems(["Upper", "Lower"])
+        top_bar.addWidget(self.channel_dropdown)
+        top_bar.addSpacing(20)
+        
+        self.status_label = QtWidgets.QLabel("● Server: Ready")
+        top_bar.addWidget(self.status_label)
         top_bar.addStretch()
+        self.refresh_button = QtWidgets.QPushButton("Refresh")
+        self.refresh_button.setEnabled(False)  # Enabled only when Paused
+        self.refresh_button.setMinimumWidth(110)
+        top_bar.addWidget(self.refresh_button)
+
         self._general_layout.addLayout(top_bar)
 
         self.glw = pg.GraphicsLayoutWidget()
@@ -257,6 +271,8 @@ class InterferometryController:
         self._view.live_button.toggled.connect(self.live_button_toggled)
         self._view.run_dropdown.popup.connect(self.refresh_run_dropdown)
         self._view.run_dropdown.currentTextChanged.connect(self.run_selected)
+        self._view.channel_dropdown.currentTextChanged.connect(self.channel_selected)
+        self._view.refresh_button.clicked.connect(self.refresh_clicked)
 
         self._view.rect_roi.sigRegionChangeFinished.connect(self.crop_bounds_changed)
         self._view.circle_roi.sigRegionChangeFinished.connect(self.write_fwhm)
@@ -279,6 +295,7 @@ class InterferometryController:
     def live_button_toggled(self, live):
         self._write("Live", live)
         self._view.live_button.setText("❚❚  Pause" if live else "▶  Play")
+        self._view.refresh_button.setEnabled(not live)
         if not live:
             # Just switched to Paused: reprocess the last image with current GUI parameters.
             # Important bc if camera stopped firing, changed gui interactions, then paused, the
@@ -286,9 +303,13 @@ class InterferometryController:
             self._command("ReprocessNewImage")
 
     def refresh_run_dropdown(self):
-        finished_runs = hp.get_finished_runs(self.folder)   # TODO: check server instead
+        finished_runs = self.proxy.read_attribute("FinishedRuns").value
+        if finished_runs is None:
+            finished_runs = []
+
         existing = {self._view.run_dropdown.itemText(i) for i in range(self._view.run_dropdown.count())}
         
+        # Populate the dropdown
         self._view.run_dropdown.blockSignals(True)  # so that changing the dropdown doesn't emit signal to run_selected
         for run in finished_runs:
             if str(run) not in existing:
@@ -301,6 +322,14 @@ class InterferometryController:
         
         self._write("BackgroundRun", int(run_str))
         self._command("ReprocessNewImage")
+
+    def channel_selected(self, text):
+        is_upper = (text == "Upper")
+        self._write("UpperChannel", is_upper)
+        self._command("ReprocessPlots")
+
+    def refresh_clicked(self):
+        self._command("RefreshLastImage")
 
     def crop_bounds_changed(self):
         rx = max(0, int(self._view.rect_roi.pos().x()))
@@ -368,6 +397,12 @@ class InterferometryController:
         self._view.run_dropdown.setCurrentText(current_bg_run)
         self._view.run_dropdown.blockSignals(False)
 
+        # intialize Upper channel dropbox
+        is_upper = bool(read('UpperChannel'))
+        self._view.channel_dropdown.blockSignals(True)
+        self._view.channel_dropdown.setCurrentText("Upper" if is_upper else "Lower")
+        self._view.channel_dropdown.blockSignals(False)
+
         self._write("Live", True)   # always start gui on live=True
 
         # Tell the server to initialize its background and send it to gui
@@ -428,13 +463,6 @@ class InterferometryController:
         self._view.phase_img.setLevels([vmin_phase, vmax_phase])
         self._view.cb_phase.setLevels((vmin_phase, vmax_phase))
         self._view.p_phase.setLimits(xMin=0, xMax=phase_map.shape[1], yMin=0, yMax=phase_map.shape[0])
-        
-        abel_img = outputs['abel_img']
-        self._view.abel_roi_img.setImage(abel_img)
-        vmin_small, vmax_small = np.nanmin(abel_img), np.nanmax(abel_img)
-        self._view.abel_roi_img.setLevels([vmin_small, vmax_small])
-        self._view.cb_small.setLevels((vmin_small, vmax_small))
-        self._view.p_abel_roi.setLimits(xMin=0, xMax=abel_img.shape[1], yMin=0, yMax=abel_img.shape[0])
 
         abel_img = outputs['abel_img']
         self._view.abel_roi_img.setImage(abel_img)

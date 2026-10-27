@@ -10,7 +10,6 @@ class InterferometryModel:
         self.wavel = 800e-9
         self.supergaussian_order = 5
         self.laser_from_right = True
-        self.upper = True
 
         # --- INTERNAL MEMORY ---
         self.background = None
@@ -57,7 +56,7 @@ class InterferometryModel:
 
         self.subtraction_data = unwrap_data - self.unwrap_background
     
-    def calculate_plots(self, laser_line, channel_half_width, abel_mask_x1, abel_mask_x2):
+    def calculate_plots(self, laser_line, channel_half_width, abel_mask_x1, abel_mask_x2, upper=True):  # followup why w/o True bugs
         # Calculate Abel box coordinates
         y_start = max(0, laser_line - channel_half_width)
         y_end = min(self.subtraction_data.shape[0], laser_line + channel_half_width)
@@ -74,7 +73,7 @@ class InterferometryModel:
         x_ax  = np.arange(nx_ch)
         
         # Tilt correction calculation
-        untilted_subtraction_data = hp.rotate(self.subtraction_data, hp.tilt_angle(masked_subtraction_data, x_ax, self.upper)) 
+        untilted_subtraction_data = hp.rotate(self.subtraction_data, hp.tilt_angle(masked_subtraction_data, x_ax, upper)) 
 
         # Masking tilt corrected phase map
         masked_untilted_subtraction_data = untilted_subtraction_data[y_start:y_end, x_start:x_end]
