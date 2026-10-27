@@ -567,10 +567,18 @@ class InterferometryController:
             return
 
         peak_x, peak_y = peaks[0], peaks[1]
-        gui_peak_y = fh - peak_y
-        self._view.fft_peak_marker.setData([peak_x], [gui_peak_y])
+        exact_x, exact_y = peak_x + 0.5, peak_y + 0.5   # so spot is not on top-left corner of pixel but middle
+
+        gui_peak_y = fh - exact_y
+        self._view.fft_peak_marker.setData([exact_x], [gui_peak_y])
         radius = self._view.circle_roi.size().x() / 2
-        self._view.circle_roi.setPos([peak_x - radius, gui_peak_y - radius], finish=False)  # circ_roi pos is bottom-left
+        self._view.circle_roi.setPos([exact_x - radius, gui_peak_y - radius], finish=False)  # circ_roi pos is bottom-left
+
+        # resize backgroundFFT image
+        center_x, center_y = fw / 2, fh / 2
+        dx = abs(center_x - exact_x) * 2 + radius   # The *2 is just a padding
+        dy = abs(center_y - gui_peak_y) * 2 + radius
+        self._view.p_backg_fft.setRange(xRange=(center_x - dx, center_x + dx), yRange=(center_y - dy, center_y + dy), padding=0)
 
     def update_status_label(self, is_busy):
         if is_busy:
