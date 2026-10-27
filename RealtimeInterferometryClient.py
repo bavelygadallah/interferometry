@@ -8,6 +8,12 @@ WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
 pg.setConfigOptions(imageAxisOrder='row-major')
 
+# TODO: invertX was on original gui (prolly related to laser from right); keep?
+# TODO: max yellow and roi ranges
+# TODO: correct zoom for fwhm
+# TODO: NaN and cutting edges
+# TODO: 
+
 # --- VIEW ---
 class RunComboBox(QtWidgets.QComboBox):
     """Emits a signal right when the dropdown menu opens so we can refresh the run list."""
@@ -81,7 +87,14 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.cb_backg_mean = pg.ColorBarItem(values=(0, 4500), colorMap=cmap_viridis, interactive=False)
         self.cb_backg_mean.setImageItem(self.backg_mean_img, insert_in=self.p_backg_mean)
 
-        self.rect_roi = pg.ROI([0, 0], [1800, 900], pen=pg.mkPen('y', width=2), hoverPen=pg.mkPen('g', width=3), movable=False)
+        self.rect_roi = pg.ROI(
+            [0, 0], 
+            [1800, 900], 
+            pen=pg.mkPen('y', width=2), 
+            hoverPen=pg.mkPen('g', width=3), 
+            movable=False,
+            maxBounds=QtCore.QRectF(0, 0, 1800, 900)
+        )
         self.p_backg_mean.addItem(self.rect_roi)
         h1 = self.rect_roi.addScaleHandle([1, 0], [0, 1])
         h2 = self.rect_roi.addScaleHandle([0, 1], [1, 0])
@@ -129,7 +142,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.cb_phase = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_phase.setImageItem(self.phase_img, insert_in=self.p_phase)
         
-        self.abel_roi = pg.ROI([10, 220], [1780, 240], pen=pg.mkPen(color=(0, 255, 0, 255), width=2), hoverPen=pg.mkPen('y', width=3))
+        self.abel_roi = pg.ROI(
+            [10, 220], 
+            [1780, 240], 
+            pen=pg.mkPen(color=(0, 255, 0, 255), width=2), 
+            hoverPen=pg.mkPen('y', width=3),
+            maxBounds=QtCore.QRectF(0, 0, 1800, 900)
+        )
         self.abel_roi.handleSize = 5
         self.p_phase.addItem(self.abel_roi)
         rh1 = self.abel_roi.addScaleHandle([0, 0.5], [1, 0.5])
@@ -181,7 +200,6 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.phase_curve = pg.PlotDataItem(pen=pg.mkPen(color=(31, 119, 180), width=3))
         self.p_phase_1d.addItem(self.phase_curve)
         self.p_phase_1d.getViewBox().invertX(True)
-        # TODO: invertX was on original gui (prolly related to laser from right); keep?
 
         # Density Profile
         self.p_density = self.glw.addPlot(row=1, col=2, title='Density Profile')
@@ -393,12 +411,37 @@ class InterferometryController:
         h_full = img.shape[0] if img is not None else 900
         server_ry = max(0, h_full - rh - ry)
 
+        # Fix abel roi size in case yellow roi is too small
+        abel_pos = self._view.abel_roi.pos()
+        abel_size = self._view.abel_roi.size()
+
+        new_abel_w = max(2, min(int(abel_size.x()), rw))
+        new_abel_h = max(2, min(int(abel_size.y()), rh))
+        new_abel_x = min(max(0, int(abel_pos.x())), rw - new_abel_w)
+        new_abel_y = min(max(0, int(abel_pos.y())), rh - new_abel_h)
+
+        self._view.abel_roi.setPos([new_abel_x, new_abel_y], finish=False)
+        self._view.abel_roi.setSize([new_abel_w, new_abel_h], finish=False)
+
+        ui_channel_half_width = int(new_abel_h / 2)
+        ui_mask_x1 = new_abel_x
+        ui_mask_x2 = new_abel_x + new_abel_w
+        gui_center_y = new_abel_y + ui_channel_half_width
+        server_laser_line = int(rh - gui_center_y)
+        
         self._write_multiple([
             ("CropX", rx),
             ("CropY", server_ry),
             ("CropW", rw),
-            ("CropH", rh)
+            ("CropH", rh),
+            ("LaserLine", server_laser_line),
+            ("ChannelHalfWidth", ui_channel_half_width),
+            ("AbelMaskX1", ui_mask_x1),
+            ("AbelMaskX2", ui_mask_x2)
         ])
+
+        self.update_center_line()
+        self.update_abel_label()
 
         self._command("ReprocessNewImage")
 
@@ -483,6 +526,7 @@ class InterferometryController:
         self._view.phase_img.setLevels([vmin_phase, vmax_phase])
         self._view.cb_phase.setLevels((vmin_phase, vmax_phase))
         self._view.p_phase.setLimits(xMin=0, xMax=phase_map.shape[1], yMin=0, yMax=phase_map.shape[0])
+        self._view.abel_roi.maxBounds = QtCore.QRectF(0, 0, phase_map.shape[1], phase_map.shape[0])
         
         abel_img = np.flip(outputs['abel_img'], axis=0)
         self._view.abel_roi_img.setImage(abel_img)
@@ -507,6 +551,7 @@ class InterferometryController:
         self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
         h, w = bg_img.shape
         self._view.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
+        self._view.rect_roi.maxBounds = QtCore.QRectF(0, 0, w, h)
         
         backg_fft = np.flip(bg_outputs['bg_fft'], axis=0)
         self._view.backg_fft_img.setImage(backg_fft)
