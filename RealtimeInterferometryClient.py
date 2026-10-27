@@ -77,7 +77,6 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.backg_mean_img = pg.ImageItem()
         self.backg_mean_img.setLookupTable(cmap_viridis.getLookupTable())
         self.p_backg_mean.addItem(self.backg_mean_img)
-        self.p_backg_mean.getViewBox().invertY(True)
         
         self.cb_backg_mean = pg.ColorBarItem(values=(0, 4500), colorMap=cmap_viridis, interactive=False)
         self.cb_backg_mean.setImageItem(self.backg_mean_img, insert_in=self.p_backg_mean)
@@ -88,10 +87,10 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         h2 = self.rect_roi.addScaleHandle([0, 1], [1, 0])
         h3 = self.rect_roi.addScaleHandle([0, 0], [1, 1])
         h4 = self.rect_roi.addScaleHandle([1, 1], [0, 0])
-        h1.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor) 
-        h2.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor) 
-        h3.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor) 
-        h4.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor)
+        h1.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor) 
+        h2.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor) 
+        h3.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor) 
+        h4.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor)
 
         # Background FFT
         self.p_backg_fft = self.glw.addPlot(row=0, col=1, title="Background FFT")
@@ -99,7 +98,6 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.backg_fft_img.setLookupTable(cmap_viridis.getLookupTable())
         self.p_backg_fft.addItem(self.backg_fft_img)
         self.p_backg_fft.setAspectLocked(True)  # so circ ROI is actually circle
-        self.p_backg_fft.getViewBox().invertY(True)
         
         self.cb_backg_fft = pg.ColorBarItem(values=(0, 100), colorMap=cmap_viridis, interactive=False)  # arbitrary values--we set'em below
         self.cb_backg_fft.setImageItem(self.backg_fft_img, insert_in=self.p_backg_fft)
@@ -109,7 +107,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
     
         self.circle_roi = pg.CircleROI([0, 0], [30, 30], pen=pg.mkPen('r', width=2), movable=False)
         ch = self.circle_roi.getHandles()[0]
-        ch.setCursor(QtCore.Qt.CursorShape.SizeFDiagCursor)
+        ch.setCursor(QtCore.Qt.CursorShape.SizeBDiagCursor)
         self.p_backg_fft.addItem(self.circle_roi)
         self.fwhm_label = pg.TextItem(
             text="arbitrary text..", 
@@ -127,7 +125,6 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.phase_img = pg.ImageItem()
         self.phase_img.setLookupTable(cmap_seismic.getLookupTable())
         self.p_phase.addItem(self.phase_img)
-        self.p_phase.getViewBox().invertY(True)
         
         self.cb_phase = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_phase.setImageItem(self.phase_img, insert_in=self.p_phase)
@@ -171,7 +168,6 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.abel_roi_img = pg.ImageItem()
         self.abel_roi_img.setLookupTable(cmap_seismic.getLookupTable())
         self.p_abel_roi.addItem(self.abel_roi_img)
-        self.p_abel_roi.getViewBox().invertY(True)
         
         self.cb_small = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_small.setImageItem(self.abel_roi_img, insert_in=self.p_abel_roi)
@@ -185,6 +181,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.phase_curve = pg.PlotDataItem(pen=pg.mkPen(color=(31, 119, 180), width=3))
         self.p_phase_1d.addItem(self.phase_curve)
         self.p_phase_1d.getViewBox().invertX(True)
+        # TODO: invertX was on original gui (prolly related to laser from right); keep?
 
         # Density Profile
         self.p_density = self.glw.addPlot(row=1, col=2, title='Density Profile')
@@ -291,6 +288,60 @@ class InterferometryController:
                 self.proxy.unsubscribe_event(self.tango_bridge.busy_event_id)
             ])
 
+    def _initialize_startup(self):
+        read = lambda name: self.proxy.read_attribute(name).value
+
+        # Populate dropdown and select the server's current BackgroundRun on startup
+        self.refresh_run_dropdown()
+        current_bg_run = str(read('BackgroundRun'))
+        self._view.run_dropdown.blockSignals(True)
+        if self._view.run_dropdown.findText(current_bg_run) == -1:
+            self._view.run_dropdown.addItem(current_bg_run)
+        self._view.run_dropdown.setCurrentText(current_bg_run)
+        self._view.run_dropdown.blockSignals(False)
+
+        # intialize Upper channel dropbox
+        is_upper = bool(read('UpperChannel'))
+        self._view.channel_dropdown.blockSignals(True)
+        self._view.channel_dropdown.setCurrentText("Upper" if is_upper else "Lower")
+        self._view.channel_dropdown.blockSignals(False)
+
+        self._write("Live", True)   # always start gui on live=True
+
+        fwhm = read('FWHM')
+        self._view.circle_roi.setSize([2 * fwhm, 2 * fwhm], finish=False)
+
+        # Tell the server to initialize its background and send it to gui
+        # (this replaces the old manual hp.loadImages_run)
+        self.tango_bridge._bg_callback()    # changed _command(..) with this bc the former will have to wait until live=False
+
+        crop_x, crop_y = read('CropX'), read('CropY')
+        crop_w, crop_h = read('CropW'), read('CropH')
+        
+        # Yellow Box GUI origin (bottom-left) Y calculation
+        # gui_y = image_height - server_y, server_bottom_edge = server_top_edge + roi_height
+        # -> gui_bottom_edge = image_height - server_top_edge - roi_height
+        img = self._view.backg_mean_img.image
+        h_full = img.shape[0] if img is not None else 900
+        gui_crop_y = max(0, h_full - crop_y - crop_h)
+
+        self._view.rect_roi.setPos([crop_x, gui_crop_y], finish=False)
+        self._view.rect_roi.setSize([crop_w, crop_h], finish=False)
+        self._view.p_phase.setRange(xRange=(0, crop_w), yRange=(0, crop_h), padding=0)
+
+        # Green Box GUI calculation
+        ll, chw = read('LaserLine'), read('ChannelHalfWidth')
+        x1, x2 = read('AbelMaskX1'), read('AbelMaskX2')
+        gui_ll = crop_h - ll
+        gui_abel_y = gui_ll - chw
+
+        self._view.abel_roi.setPos([x1, gui_abel_y], finish=False)
+        self._view.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
+
+        self.update_fwhm_label()
+        self.update_center_line()
+        self.update_abel_label()
+
     # --- WRITING TO SERVER ---
     def live_button_toggled(self, live):
         self._write("Live", live)
@@ -337,9 +388,14 @@ class InterferometryController:
         rw = int(self._view.rect_roi.size().x())
         rh = int(self._view.rect_roi.size().y())
 
+        # Yellow ROI server origin y calculation
+        img = self._view.backg_mean_img.image
+        h_full = img.shape[0] if img is not None else 900
+        server_ry = max(0, h_full - rh - ry)
+
         self._write_multiple([
             ("CropX", rx),
-            ("CropY", ry),
+            ("CropY", server_ry),
             ("CropW", rw),
             ("CropH", rh)
         ])
@@ -352,16 +408,20 @@ class InterferometryController:
             self._command("ReprocessNewImage")
 
     def write_abel_bounds(self):
+        img = self._view.phase_img.image
+        crop_h = img.shape[0] if img is not None else self.proxy.read_attribute('CropH').value
+
         roi_pos = self._view.abel_roi.pos()
         roi_size = self._view.abel_roi.size()
         
         ui_channel_half_width = max(1, int(roi_size.y() / 2))
-        ui_laser_line = int(roi_pos.y() + ui_channel_half_width)
         ui_mask_x1 = max(0, int(roi_pos.x()))
         ui_mask_x2 = int(roi_pos.x() + roi_size.x())
+        ui_laser_line = roi_pos.y() + ui_channel_half_width
+        server_laser_line = int(crop_h - ui_laser_line)
 
         self._write_multiple([
-            ("LaserLine", ui_laser_line),
+            ("LaserLine", server_laser_line),
             ("ChannelHalfWidth", ui_channel_half_width),
             ("AbelMaskX1", ui_mask_x1),
             ("AbelMaskX2", ui_mask_x2)
@@ -369,46 +429,6 @@ class InterferometryController:
 
         self._command("ReprocessPlots")
         
-    def _initialize_startup(self):
-        read = lambda name: self.proxy.read_attribute(name).value
-
-        self._view.rect_roi.setPos([read('CropX'), read('CropY')], finish=False)
-        self._view.rect_roi.setSize([read('CropW'), read('CropH')], finish=False)
-        self._view.p_phase.setRange(xRange=(0, read('CropW')), yRange=(0, read('CropH')), padding=0)
-
-        fwhm = read('FWHM')
-        self._view.circle_roi.setSize([2 * fwhm, 2 * fwhm], finish=False)
-
-        ll, chw = read('LaserLine'), read('ChannelHalfWidth')
-        x1, x2 = read('AbelMaskX1'), read('AbelMaskX2')
-        self._view.abel_roi.setPos([x1, ll - chw], finish=False)
-        self._view.abel_roi.setSize([x2 - x1, 2 * chw], finish=False)
-
-        self.update_fwhm_label()
-        self.update_center_line()
-        self.update_abel_label()
-
-        # Populate dropdown and select the server's current BackgroundRun on startup
-        self.refresh_run_dropdown()
-        current_bg_run = str(read('BackgroundRun'))
-        self._view.run_dropdown.blockSignals(True)
-        if self._view.run_dropdown.findText(current_bg_run) == -1:
-            self._view.run_dropdown.addItem(current_bg_run)
-        self._view.run_dropdown.setCurrentText(current_bg_run)
-        self._view.run_dropdown.blockSignals(False)
-
-        # intialize Upper channel dropbox
-        is_upper = bool(read('UpperChannel'))
-        self._view.channel_dropdown.blockSignals(True)
-        self._view.channel_dropdown.setCurrentText("Upper" if is_upper else "Lower")
-        self._view.channel_dropdown.blockSignals(False)
-
-        self._write("Live", True)   # always start gui on live=True
-
-        # Tell the server to initialize its background and send it to gui
-        # (this replaces the old manual hp.loadImages_run)
-        self.tango_bridge._bg_callback()    # changed _command(..) with this bc the former will have to wait until live=False
-
     # Helpers
     def _command(self, cmd_name):
             # In Play mode, don't force a reprocess; the next shot will use the new attributes.
@@ -457,14 +477,14 @@ class InterferometryController:
 
     # --- READING FROM SERVER ---
     def update_plots(self, outputs):
-        phase_map = outputs['phase_map']
+        phase_map = np.flip(outputs['phase_map'], axis=0)
         self._view.phase_img.setImage(phase_map)
         vmin_phase, vmax_phase = np.nanmin(phase_map), np.nanmax(phase_map)
         self._view.phase_img.setLevels([vmin_phase, vmax_phase])
         self._view.cb_phase.setLevels((vmin_phase, vmax_phase))
         self._view.p_phase.setLimits(xMin=0, xMax=phase_map.shape[1], yMin=0, yMax=phase_map.shape[0])
-
-        abel_img = outputs['abel_img']
+        
+        abel_img = np.flip(outputs['abel_img'], axis=0)
         self._view.abel_roi_img.setImage(abel_img)
         vmin_small, vmax_small = np.nanmin(abel_img), np.nanmax(abel_img)
         self._view.abel_roi_img.setLevels([vmin_small, vmax_small])
@@ -480,15 +500,15 @@ class InterferometryController:
         self._view.p_density.setTitle(outputs['shot_info'])
 
     def update_background_plots(self, bg_outputs):
-        bg_img = bg_outputs['bg_img']
+        bg_img = np.flip(bg_outputs['bg_img'], axis=0)
         self._view.backg_mean_img.setImage(bg_img)
         vmin_bg, vmax_bg = np.nanmin(bg_img), 4500  # set max to 4500 manually bc max is typically much higher and you won't see a thing.
         self._view.backg_mean_img.setLevels([vmin_bg, vmax_bg])
         self._view.cb_backg_mean.setLevels((vmin_bg, vmax_bg))
         h, w = bg_img.shape
         self._view.p_backg_mean.setLimits(xMin=0, xMax=w, yMin=0, yMax=h)
-
-        backg_fft = bg_outputs['bg_fft']
+        
+        backg_fft = np.flip(bg_outputs['bg_fft'], axis=0)
         self._view.backg_fft_img.setImage(backg_fft)
         vmin_fft, vmax_fft = np.nanmin(backg_fft), np.nanmax(backg_fft)
         self._view.backg_fft_img.setLevels([vmin_fft, vmax_fft])
@@ -502,9 +522,10 @@ class InterferometryController:
             return
 
         peak_x, peak_y = peaks[0], peaks[1]
-        self._view.fft_peak_marker.setData([peak_x], [peak_y])
+        gui_peak_y = fh - peak_y
+        self._view.fft_peak_marker.setData([peak_x], [gui_peak_y])
         radius = self._view.circle_roi.size().x() / 2
-        self._view.circle_roi.setPos([peak_x - radius, peak_y - radius], finish=False)
+        self._view.circle_roi.setPos([peak_x - radius, gui_peak_y - radius], finish=False)  # circ_roi pos is bottom-left
 
     def update_status_label(self, is_busy):
         if is_busy:

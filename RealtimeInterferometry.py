@@ -281,7 +281,7 @@ class RealtimeInterferometry(ArchivingDevice):
         self.set_state(DevState.INIT)
 
         # init starting params
-        # Note that here we init the server params, which might differ from gui's inits if server stayed on.
+        # Note that here we init the server params, where the gui's inits differ if server stayed on.
         self._crop_x, self._crop_y = 0, 0
         self._crop_w, self._crop_h = 1800, 900
         self._laser_line = 340
