@@ -204,10 +204,6 @@ class RealtimeInterferometry(ArchivingDevice):
             return
         if not self._live:
             return  # Paused mode: ignore camera shots
-        
-            # TODO: Add refresh to check for last image when on pause:
-            # TODO: run, shot and time on density p
-            # TODO: flip array not pg
 
         img_data = self._fetch_camera_image()
         if img_data is None:

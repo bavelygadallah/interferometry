@@ -2,6 +2,8 @@ import sys
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtWidgets, QtCore
+from pathlib import Path
+import time
 import tango
 
 WINDOW_SIZE_X = 1600
@@ -9,10 +11,7 @@ WINDOW_SIZE_Y = 800
 pg.setConfigOptions(imageAxisOrder='row-major')
 
 # TODO: invertX was on original gui (prolly related to laser from right); keep?
-# TODO: max yellow and roi ranges
-# TODO: correct zoom for fwhm
 # TODO: NaN and cutting edges
-# TODO: 
 
 # --- VIEW ---
 class RunComboBox(QtWidgets.QComboBox):
@@ -58,9 +57,11 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.status_label = QtWidgets.QLabel("● Server: Ready")
         top_bar.addWidget(self.status_label)
         top_bar.addStretch()
+        self.print_button = QtWidgets.QPushButton("Print")
+        self.print_button.setMinimumWidth(100)
+        top_bar.addWidget(self.print_button)
         self.refresh_button = QtWidgets.QPushButton("Refresh")
         self.refresh_button.setEnabled(False)  # Enabled only when Paused
-        self.refresh_button.setMinimumWidth(110)
         top_bar.addWidget(self.refresh_button)
 
         self._general_layout.addLayout(top_bar)
@@ -281,6 +282,9 @@ class InterferometryController:
         self.tango_bridge.data_sig.connect(self.update_plots)
         self.tango_bridge.bg_sig.connect(self.update_background_plots)
         self.tango_bridge.busy_sig.connect(self.update_status_label)
+
+        # UI Immediate interactions
+        self._view.print_button.clicked.connect(self.take_screenshot)
 
         # Connect GUI interactions to Tango writers
         self._view.live_button.toggled.connect(self.live_button_toggled)
@@ -517,6 +521,36 @@ class InterferometryController:
             f"Abel x: {x1:.0f} - {x2:.0f} px\n"
             f"Abel y: {y1:.0f} - {y2:.0f} px"
         )
+
+    def take_screenshot(self):
+        try:    
+            current_date = Path(self.folder).parent.name
+            gui_name = "Interferometry" 
+
+            save_dir = Path(self.folder).parents[1] / "gui_screenshots" / gui_name
+            save_dir.mkdir(parents=True, exist_ok=True) 
+
+            timestamp = time.strftime("%Y%m%d_%H%M%S")
+            filename = f"screenshot_{timestamp}.png"
+            filepath = str(save_dir / filename)
+
+            window_image = self._view.grab()
+
+            clipboard = QtWidgets.QApplication.clipboard()
+            clipboard.setPixmap(window_image)
+            window_image.save(filepath, "PNG")
+
+            QtWidgets.QMessageBox.information(
+                self._view, 
+                "Screenshot Saved", 
+                f"Image copied to clipboard and saved to:\n.../{current_date}/.../{filename}"
+            )
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(
+                self._view,
+                "Error",
+                f"Could not save the screenshot!\nError: {e}"
+            )
 
     # --- READING FROM SERVER ---
     def update_plots(self, outputs):
