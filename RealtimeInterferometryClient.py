@@ -10,7 +10,6 @@ WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
 pg.setConfigOptions(imageAxisOrder='row-major')
 
-# TODO: invertX was on original gui (prolly related to laser from right); keep?
 # TODO: NaN and cutting edges
 
 # --- VIEW ---
@@ -524,7 +523,7 @@ class InterferometryController:
 
     def take_screenshot(self):
         try:    
-            current_date = Path(self.folder).parent.name
+            current_date = Path(self.folder).parent.parent.name
             gui_name = "Interferometry" 
 
             save_dir = Path(self.folder).parents[1] / "gui_screenshots" / gui_name
