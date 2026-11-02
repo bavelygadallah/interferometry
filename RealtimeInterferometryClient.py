@@ -3,11 +3,13 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtWidgets, QtCore
 from pathlib import Path
+from collections import deque
 import time
 import tango
 
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
+MAX_DENSITY_HISTORY = 5
 pg.setConfigOptions(imageAxisOrder='row-major')
 
 # TODO: NaN and cutting edges
@@ -89,7 +91,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         
         self.cb_backg_mean = pg.ColorBarItem(values=(0, 4500), colorMap=cmap_viridis, interactive=False)
         self.cb_backg_mean.setImageItem(self.backg_mean_img, insert_in=self.p_backg_mean)
-        self.cb_backg_mean.axis.setLabel('Counts [ADU]')
+        self.cb_backg_mean.axis.setLabel('Counts')
 
         self.rect_roi = pg.ROI(
             [0, 0], 
@@ -219,9 +221,22 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_density = self.glw.addPlot(row=1, col=2, title='Density Profile')
         self.p_density.setLabel('left', 'Density [cm^-3]')
         self.p_density.setLabel('bottom', 'z [mm]')
-        self.density_curve = pg.PlotDataItem(pen=pg.mkPen(color=(31, 119, 180), width=3))
-        self.p_density.addItem(self.density_curve)
         self.p_density.getViewBox().invertX(True)
+        self.density_legend = self.p_density.addLegend()    # maybe: arg offset=(-10, 10)
+
+        # Historical curves
+        self.history_curves = []
+        for i in range(MAX_DENSITY_HISTORY - 1):
+            alpha = int(50 + (90 * i / max(1, MAX_DENSITY_HISTORY - 2)))    # Alpha fades from 50 (oldest) to 140 (second newest)
+            curve = pg.PlotDataItem(pen=pg.mkPen(color=(150, 180, 210, alpha), width=1.3))
+            curve.setZValue(i)
+            self.p_density.addItem(curve)
+            self.history_curves.append(curve)
+
+        # Latest shot curve: thick, bright, drawn on top
+        self.density_curve = pg.PlotDataItem(pen=pg.mkPen(color=(255, 90, 0, 255), width=3))
+        self.density_curve.setZValue(100)
+        self.p_density.addItem(self.density_curve)
 
     def set_spatial_pixel_scale(self, scale_mm):
         for plot in (self.p_backg_mean, self.p_phase, self.p_abel_roi):
@@ -290,6 +305,7 @@ class TangoReceiver(QtCore.QObject):
 class InterferometryController:
     def __init__(self, view):
         self._view = view
+        self._density_history = deque(maxlen=MAX_DENSITY_HISTORY)   # {'shot_info': str, 'label': str, 'z': array, 'density': array}
         
         # Connect to the computational server
         server_address = 'ettf/interferometry/plasma'
@@ -520,6 +536,44 @@ class InterferometryController:
         except tango.DevFailed as e:
             print(f"Writing multiple attributes failed: {e.args[0].desc}")
 
+    def _density_plot(self, outputs):
+        # Density plotting
+        shot_info = outputs['shot_info']
+        self._view.p_density.setTitle(shot_info)
+
+        short_label = shot_info.split('|')[1].strip() if '|' in shot_info else shot_info    # Only Shot X
+
+        entry = {
+            'shot_info': shot_info,
+            'label': short_label,
+            'z': outputs['z_axis'].copy(),
+            'density': outputs['density_1d'].copy()
+        }
+
+        # If same shot (ROI changed in pause mode), update the latest entry in-place, otherwise append new shot
+        if len(self._density_history) > 0 and self._density_history[-1]['shot_info'] == shot_info:
+            self._density_history[-1] = entry
+        else:
+            self._density_history.append(entry)
+
+        self._view.density_legend.clear()
+        num_hist = len(self._density_history) - 1
+
+        # Hide unused history curves when fewer than MAX_DENSITY_HISTORY shots have arrived
+        for idx, curve in enumerate(self._view.history_curves):
+            hist_idx = idx - (len(self._view.history_curves) - num_hist)
+            if hist_idx >= 0:
+                item = self._density_history[hist_idx]
+                curve.setData(x=item['z'], y=item['density'])
+                self._view.density_legend.addItem(curve, item['label'])
+            else:
+                curve.clear()
+
+        # Plot latest shot on top
+        latest = self._density_history[-1]
+        self._view.density_curve.setData(x=latest['z'], y=latest['density'])
+        self._view.density_legend.addItem(self._view.density_curve, f"★ ({latest['label']})")
+
     # --- GUI IMMEDIATE CHANGES ---
     def update_center_line(self):
         roi_pos = self._view.abel_roi.pos()
@@ -592,10 +646,8 @@ class InterferometryController:
         self._view.p_abel_roi.setRange(xRange=(0, aw), yRange=(0, ah), padding=0)
         self._view.small_laser_line.setPos(ah / 2.0)
         
-        z = outputs['z_axis']
-        self._view.phase_curve.setData(x=z, y=outputs['phase_1d'])
-        self._view.density_curve.setData(x=z, y=outputs['density_1d'])
-        self._view.p_density.setTitle(outputs['shot_info'])
+        self._view.phase_curve.setData(x=outputs['z_axis'], y=outputs['phase_1d'])
+        self._density_plot(outputs)
 
     def update_background_plots(self, bg_outputs):
         bg_img = np.flip(bg_outputs['bg_img'], axis=0)
