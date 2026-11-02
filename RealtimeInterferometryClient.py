@@ -83,9 +83,13 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.backg_mean_img = pg.ImageItem()
         self.backg_mean_img.setLookupTable(cmap_viridis.getLookupTable())
         self.p_backg_mean.addItem(self.backg_mean_img)
+
+        self.p_backg_mean.setLabel('bottom', 'z [mm]')
+        self.p_backg_mean.setLabel('left', 'y [mm]')
         
         self.cb_backg_mean = pg.ColorBarItem(values=(0, 4500), colorMap=cmap_viridis, interactive=False)
         self.cb_backg_mean.setImageItem(self.backg_mean_img, insert_in=self.p_backg_mean)
+        self.cb_backg_mean.axis.setLabel('Counts [ADU]')
 
         self.rect_roi = pg.ROI(
             [0, 0], 
@@ -111,9 +115,12 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.backg_fft_img.setLookupTable(cmap_viridis.getLookupTable())
         self.p_backg_fft.addItem(self.backg_fft_img)
         self.p_backg_fft.setAspectLocked(True)  # so circ ROI is actually circle
+        self.p_backg_fft.setLabel('bottom', 'k_z [FFT bins]')
+        self.p_backg_fft.setLabel('left', 'k_y [FFT bins]')
         
         self.cb_backg_fft = pg.ColorBarItem(values=(0, 100), colorMap=cmap_viridis, interactive=False)  # arbitrary values--we set'em below
         self.cb_backg_fft.setImageItem(self.backg_fft_img, insert_in=self.p_backg_fft)
+        self.cb_backg_fft.axis.setLabel('log(|FFT|²)')
 
         self.fft_peak_marker = pg.ScatterPlotItem(size=12, pen=pg.mkPen('k'), brush=pg.mkBrush('k'), symbol='x')
         self.p_backg_fft.addItem(self.fft_peak_marker)
@@ -138,9 +145,12 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.phase_img = pg.ImageItem()
         self.phase_img.setLookupTable(cmap_seismic.getLookupTable())
         self.p_phase.addItem(self.phase_img)
+        self.p_phase.setLabel('bottom', 'z [mm]')
+        self.p_phase.setLabel('left', 'y [mm]')
         
         self.cb_phase = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_phase.setImageItem(self.phase_img, insert_in=self.p_phase)
+        self.cb_phase.axis.setLabel('Phase [rad]')
         
         self.abel_roi = pg.ROI(
             [10, 220], 
@@ -187,9 +197,12 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.abel_roi_img = pg.ImageItem()
         self.abel_roi_img.setLookupTable(cmap_seismic.getLookupTable())
         self.p_abel_roi.addItem(self.abel_roi_img)
+        self.p_abel_roi.setLabel('bottom', 'z [mm]')
+        self.p_abel_roi.setLabel('left', 'y [mm]')
         
         self.cb_small = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_seismic, interactive=False)
         self.cb_small.setImageItem(self.abel_roi_img, insert_in=self.p_abel_roi)
+        self.cb_small.axis.setLabel('Phase [rad]')
 
         self.small_laser_line = pg.InfiniteLine(angle=0, movable=False, pen=pg.mkPen('lime', width=1))
         self.p_abel_roi.addItem(self.small_laser_line)
@@ -200,6 +213,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.phase_curve = pg.PlotDataItem(pen=pg.mkPen(color=(31, 119, 180), width=3))
         self.p_phase_1d.addItem(self.phase_curve)
         self.p_phase_1d.getViewBox().invertX(True)
+        self.p_phase_1d.setLabel('left', 'Phase [rad]')
 
         # Density Profile
         self.p_density = self.glw.addPlot(row=1, col=2, title='Density Profile')
@@ -208,6 +222,11 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.density_curve = pg.PlotDataItem(pen=pg.mkPen(color=(31, 119, 180), width=3))
         self.p_density.addItem(self.density_curve)
         self.p_density.getViewBox().invertX(True)
+
+    def set_spatial_pixel_scale(self, scale_mm):
+        for plot in (self.p_backg_mean, self.p_phase, self.p_abel_roi):
+            plot.getAxis('bottom').setScale(scale_mm)
+            plot.getAxis('left').setScale(scale_mm)
 
 
 # --- Tango Bridge ---
@@ -221,6 +240,7 @@ class TangoReceiver(QtCore.QObject):
         super().__init__()
         self.proxy = tango.DeviceProxy(device_address)
         self.folder = self.proxy.read_attribute("DataFolder").value
+        self.s_pix_mm = self.proxy.read_attribute("PixelSize").value
         self.event_id = self.proxy.subscribe_event(
             "PhaseMap", # whichever event doesn't matter, they're all (e.g. Phase_1D, Density_1D, etc.) emitted at the same time.
             tango.EventType.DATA_READY_EVENT,
@@ -276,7 +296,9 @@ class InterferometryController:
         self.tango_bridge = TangoReceiver(server_address)
         self.folder = self.tango_bridge.folder
         self.proxy = self.tango_bridge.proxy
-        
+        self.s_pix_mm = self.tango_bridge.s_pix_mm
+        self._view.set_spatial_pixel_scale(self.s_pix_mm)
+
         # Connect the bridge's signal to our UI update function
         self.tango_bridge.data_sig.connect(self.update_plots)
         self.tango_bridge.bg_sig.connect(self.update_background_plots)
@@ -504,7 +526,7 @@ class InterferometryController:
         roi_size = self._view.abel_roi.size()
         center_y = int(roi_pos.y() + (roi_size.y() / 2))
         self._view.center_line_roi.setPos(center_y)
-        self._view.center_line_roi.label.setFormat(f"Laser line = {center_y:.0f} px")
+        self._view.center_line_roi.label.setFormat(f"Laser line = {center_y * self.s_pix_mm:.2f} mm ({center_y:.0f} px)")
 
     def update_fwhm_label(self):
         ui_fwhm = self._view.circle_roi.size().x() / 2
@@ -515,10 +537,9 @@ class InterferometryController:
         roi_size = self._view.abel_roi.size()
         x1, x2 = roi_pos.x(), roi_pos.x() + roi_size.x()
         y1, y2 = roi_pos.y(), roi_pos.y() + roi_size.y()
-        w, h = roi_size.x(), roi_size.y()
         self._view.abel_label.setText(
-            f"Abel x: {x1:.0f} - {x2:.0f} px\n"
-            f"Abel y: {y1:.0f} - {y2:.0f} px"
+            f"Abel x: {x1 * self.s_pix_mm:.2f} - {x2 * self.s_pix_mm:.2f} mm\n"
+            f"Abel y: {y1 * self.s_pix_mm:.2f} - {y2 * self.s_pix_mm:.2f} mm"
         )
 
     def take_screenshot(self):

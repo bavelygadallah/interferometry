@@ -341,6 +341,7 @@ class RealtimeInterferometry(ArchivingDevice):
     Busy = attribute(dtype='bool')
     ShotInfo = attribute(dtype='str')
     FinishedRuns = attribute(dtype=('int',), max_dim_x=10000)
+    PixelSize = attribute(dtype='float')
 
     # 2D Outputs
     PhaseMap = attribute(dtype=(('float32',),), max_dim_x=4000, max_dim_y=4000)
@@ -538,6 +539,9 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def read_ShotInfo(self): 
         return self.output_data['shot_info']
+
+    def read_PixelSize(self):
+        return self.model.s_pix * 1e3  # 0.010471 mm/px
 
     # For outputs
     def read_PhaseMap(self):
