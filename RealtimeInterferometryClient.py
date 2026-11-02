@@ -9,7 +9,6 @@ import tango
 
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
-MAX_DENSITY_HISTORY = 5
 pg.setConfigOptions(imageAxisOrder='row-major')
 
 # TODO: NaN and cutting edges
@@ -53,6 +52,14 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.channel_dropdown = QtWidgets.QComboBox()
         self.channel_dropdown.addItems(["Upper", "Lower"])
         top_bar.addWidget(self.channel_dropdown)
+        top_bar.addSpacing(20)
+
+        top_bar.addWidget(QtWidgets.QLabel("Density History:"))
+        self.history_spinbox = QtWidgets.QSpinBox()
+        self.history_spinbox.setRange(0, 20)
+        self.history_spinbox.setValue(4)      # Default: 4 history + 1 live
+        self.history_spinbox.setMinimumWidth(50)
+        top_bar.addWidget(self.history_spinbox)
         top_bar.addSpacing(20)
         
         self.status_label = QtWidgets.QLabel("● Server: Ready")
@@ -223,20 +230,32 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_density.setLabel('bottom', 'z [mm]')
         self.p_density.getViewBox().invertX(True)
         self.density_legend = self.p_density.addLegend()    # maybe: arg offset=(-10, 10)
-
-        # Historical curves
-        self.history_curves = []
-        for i in range(MAX_DENSITY_HISTORY - 1):
-            alpha = int(50 + (90 * i / max(1, MAX_DENSITY_HISTORY - 2)))    # Alpha fades from 50 (oldest) to 140 (second newest)
-            curve = pg.PlotDataItem(pen=pg.mkPen(color=(150, 180, 210, alpha), width=1.3))
-            curve.setZValue(i)
-            self.p_density.addItem(curve)
-            self.history_curves.append(curve)
-
         # Latest shot curve: thick, bright, drawn on top
         self.density_curve = pg.PlotDataItem(pen=pg.mkPen(color=(255, 90, 0, 255), width=3))
         self.density_curve.setZValue(100)
         self.p_density.addItem(self.density_curve)
+        # Historical curves
+        self.history_curves = []
+        self.set_history_count(self.history_spinbox.value())    # init with default spinbox value
+
+    def set_history_count(self, count):
+        # Remove existing history curves from the plot
+        for curve in self.history_curves:
+            self.p_density.removeItem(curve)
+        self.history_curves.clear()
+
+        # Create new
+        for i in range(count):
+            # Recalculate alpha gradient that from 50 to 140
+            if count > 1:
+                alpha = int(50 + (90 * i / (count - 1)))
+            else:
+                alpha = 140
+            
+            curve = pg.PlotDataItem(pen=pg.mkPen(color=(150, 180, 210, alpha), width=1.3))
+            curve.setZValue(i)
+            self.p_density.addItem(curve)
+            self.history_curves.append(curve)
 
     def set_spatial_pixel_scale(self, scale_mm):
         for plot in (self.p_backg_mean, self.p_phase, self.p_abel_roi):
@@ -252,7 +271,7 @@ class TangoReceiver(QtCore.QObject):
     busy_sig = QtCore.pyqtSignal(bool)
 
     def __init__(self, device_address):
-        super().__init__()
+        super().__init__()  # We are inheriting and calling super() bc pyqtsig only works inside an initialized QObject
         self.proxy = tango.DeviceProxy(device_address)
         self.folder = self.proxy.read_attribute("DataFolder").value
         self.s_pix_mm = self.proxy.read_attribute("PixelSize").value
@@ -305,7 +324,8 @@ class TangoReceiver(QtCore.QObject):
 class InterferometryController:
     def __init__(self, view):
         self._view = view
-        self._density_history = deque(maxlen=MAX_DENSITY_HISTORY)   # {'shot_info': str, 'label': str, 'z': array, 'density': array}
+        initial_history = self._view.history_spinbox.value()
+        self._density_history = deque(maxlen=initial_history + 1)   # {'shot_info': str, 'label': str, 'z': array, 'density': array}
         
         # Connect to the computational server
         server_address = 'ettf/interferometry/plasma'
@@ -322,6 +342,7 @@ class InterferometryController:
 
         # UI Immediate interactions
         self._view.print_button.clicked.connect(self.take_screenshot)
+        self._view.history_spinbox.valueChanged.connect(self.history_changed)
 
         # Connect GUI interactions to Tango writers
         self._view.live_button.toggled.connect(self.live_button_toggled)
@@ -536,31 +557,17 @@ class InterferometryController:
         except tango.DevFailed as e:
             print(f"Writing multiple attributes failed: {e.args[0].desc}")
 
-    def _density_plot(self, outputs):
-        # Density plotting
-        shot_info = outputs['shot_info']
-        self._view.p_density.setTitle(shot_info)
-
-        short_label = shot_info.split('|')[1].strip() if '|' in shot_info else shot_info    # Only Shot X
-
-        entry = {
-            'shot_info': shot_info,
-            'label': short_label,
-            'z': outputs['z_axis'].copy(),
-            'density': outputs['density_1d'].copy()
-        }
-
-        # If same shot (ROI changed in pause mode), update the latest entry in-place, otherwise append new shot
-        if len(self._density_history) > 0 and self._density_history[-1]['shot_info'] == shot_info:
-            self._density_history[-1] = entry
-        else:
-            self._density_history.append(entry)
-
+    def _redraw_density_history(self):
         self._view.density_legend.clear()
+        # check if density_history is populated first, otherwise latest below will give IndexError
+        # this would happen if user changed spinbox bfr there are any density plots
+        if not self._density_history:
+            return
         num_hist = len(self._density_history) - 1
 
-        # Hide unused history curves when fewer than MAX_DENSITY_HISTORY shots have arrived
+        # Hide unused history curves when fewer than self._view.history_spinbox.value() shots have arrived
         for idx, curve in enumerate(self._view.history_curves):
+            # Calculate index offset to push newest history to highest opacity slot
             hist_idx = idx - (len(self._view.history_curves) - num_hist)
             if hist_idx >= 0:
                 item = self._density_history[hist_idx]
@@ -626,6 +633,17 @@ class InterferometryController:
                 f"Could not save the screenshot!\nError: {e}"
             )
 
+    def history_changed(self, count):
+        new_history = deque(maxlen=count + 1)
+        # Copy over existing items. If reducing the size (e.g. 10 -> 2), 
+        # deque.extend automatically discards the oldest items and keeps the newest
+        new_history.extend(self._density_history)
+        self._density_history = new_history
+
+        # Update the view to add/remove the curve objects and plot again
+        self._view.set_history_count(count)
+        self._redraw_density_history()
+
     # --- READING FROM SERVER ---
     def update_plots(self, outputs):
         phase_map = np.flip(outputs['phase_map'], axis=0)
@@ -647,7 +665,23 @@ class InterferometryController:
         self._view.small_laser_line.setPos(ah / 2.0)
         
         self._view.phase_curve.setData(x=outputs['z_axis'], y=outputs['phase_1d'])
-        self._density_plot(outputs)
+
+        # Density plotting
+        shot_info = outputs['shot_info']
+        self._view.p_density.setTitle(shot_info)
+        short_label = shot_info.split('|')[1].strip() if '|' in shot_info else shot_info    # Label "Shot X"
+        entry = {
+            'shot_info': shot_info,
+            'label': short_label,
+            'z': outputs['z_axis'].copy(),
+            'density': outputs['density_1d'].copy()
+        }
+        # If same shot (ROI changed in pause mode), update the latest entry in-place, else append new shot
+        if len(self._density_history) > 0 and self._density_history[-1]['shot_info'] == shot_info:
+            self._density_history[-1] = entry
+        else:
+            self._density_history.append(entry)
+        self._redraw_density_history()
 
     def update_background_plots(self, bg_outputs):
         bg_img = np.flip(bg_outputs['bg_img'], axis=0)
