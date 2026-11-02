@@ -87,7 +87,7 @@ class RealtimeInterferometry(ArchivingDevice):
                 self.push_data_ready_event(name, shot)
 
             # Start archiving thread
-            if archive:
+            if archive and self._shotevent_set:
                 with self._param_lock:   
                     meta_values = [     # immutables collected in a list so subsequent calcs won't change what's passed in archive_worker
                     self.dev_state(),
@@ -104,6 +104,7 @@ class RealtimeInterferometry(ArchivingDevice):
                     upper
                 ]
                 self._start_archive_worker(outputs['z'], outputs['density_1d'], meta_values)
+                self._shotevent_set = False
 
     # Calculation and Proxy Interaction Functions
     def _set_background(self, bg_run, run_wrong, crop_box, fwhm):
@@ -270,8 +271,7 @@ class RealtimeInterferometry(ArchivingDevice):
                 fmt="%.6e"
             )
             self.debug_stream(f"Saved density profile to {fullpath}")
-            if self.AutoRegisterArchivingLastShotNoSaved:
-                self.RegisterShotEventComplete(shot_no)
+            self.RegisterShotEventComplete(shot_no)
         except Exception as ex:
             self.set_state(DevState.FAULT)
             self.set_status(f"Error in density file save: {ex}")
@@ -382,6 +382,8 @@ class RealtimeInterferometry(ArchivingDevice):
         ArchivingDevice.init_device(self)
         self.set_change_event("ArchivingLastShotNoSaved", True, False)
         self.set_state(DevState.INIT)
+        self.AutoRegisterArchivingLastShotNoSaved = False
+        self._shotevent_set = False
 
         # meta-data init
         columns = [
@@ -522,6 +524,12 @@ class RealtimeInterferometry(ArchivingDevice):
         img_data = self._fetch_camera_image()
         if img_data is not None:
             threading.Thread(target=self._process_new_image, args=(img_data,), daemon=True).start()
+    
+    @DebugIt()
+    def ShotEvent(self):
+        """Called automatically by ArchivingDevice.Archive() when the ExperimentControlServer fires a shot."""
+        self._shotevent_set = True
+        self.debug_stream("ShotEvent received: archiving the next incoming image..")
 
     # ------------------
     # Attributes methods

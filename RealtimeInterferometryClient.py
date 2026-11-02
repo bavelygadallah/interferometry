@@ -25,7 +25,7 @@ class RunComboBox(QtWidgets.QComboBox):
 class InterferometryWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Real-time Interferometry Analysis')
+        self.setWindowTitle('Interferometry')
         self.resize(WINDOW_SIZE_X, WINDOW_SIZE_Y)
 
         self._general_layout = QtWidgets.QVBoxLayout()
@@ -54,7 +54,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         top_bar.addWidget(self.channel_dropdown)
         top_bar.addSpacing(20)
 
-        top_bar.addWidget(QtWidgets.QLabel("Density History:"))
+        top_bar.addWidget(QtWidgets.QLabel("Density History (0-20):"))
         self.history_spinbox = QtWidgets.QSpinBox()
         self.history_spinbox.setRange(0, 20)
         self.history_spinbox.setValue(4)      # Default: 4 history + 1 live
@@ -76,10 +76,6 @@ class InterferometryWindow(QtWidgets.QMainWindow):
 
         self.glw = pg.GraphicsLayoutWidget()
         self._general_layout.addWidget(self.glw)
-        
-        self.glw.ci.layout.setColumnStretchFactor(0, 1)
-        self.glw.ci.layout.setColumnStretchFactor(1, 1)
-        self.glw.ci.layout.setColumnStretchFactor(2, 1)
 
         cmap_viridis = pg.colormap.get('viridis')
         cmap_seismic = pg.ColorMap(
@@ -145,7 +141,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
             fill=pg.mkBrush(0,0,0,180),
             border=pg.mkPen(color=(0,255,0,180), width=1)
         )
-        self.fwhm_label.setPos(30, 35)
+        self.fwhm_label.setPos(50, 35)
         self.fwhm_label.setParentItem(self.p_backg_fft) # So zooming will keep it in same pos
         self.fwhm_label.setScale(1.2)
 
@@ -237,6 +233,10 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         # Historical curves
         self.history_curves = []
         self.set_history_count(self.history_spinbox.value())    # init with default spinbox value
+
+        for col in range(3):
+            self.glw.ci.layout.setColumnPreferredWidth(col, 0)
+            self.glw.ci.layout.setColumnStretchFactor(col, 1)
 
     def set_history_count(self, count):
         # Remove existing history curves from the plot
@@ -579,7 +579,7 @@ class InterferometryController:
         # Plot latest shot on top
         latest = self._density_history[-1]
         self._view.density_curve.setData(x=latest['z'], y=latest['density'])
-        self._view.density_legend.addItem(self._view.density_curve, f"★ ({latest['label']})")
+        self._view.density_legend.addItem(self._view.density_curve, f"★ {latest['label']}")
 
     # --- GUI IMMEDIATE CHANGES ---
     def update_center_line(self):
