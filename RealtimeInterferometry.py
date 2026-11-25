@@ -217,6 +217,7 @@ class RealtimeInterferometry(ArchivingDevice):
             elif not self._archExpPath:
                 # Fallback to today's date if camera has no ArchivingExperimentPath set
                 self._archExpPath = datetime.now().strftime("%Y%m%d")
+                self.warn_stream("Camera has no ArchivingExperimentPath set: Fallback to today's date")
             self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\{self._archExpPath}\camera\probe-interferometer" + "\\"
         return img_data
 
@@ -445,8 +446,16 @@ class RealtimeInterferometry(ArchivingDevice):
         self._bg_mean_full = None
         self._last_img = None
 
-        today_str = datetime.now().strftime("%Y%m%d")
-        self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\{today_str}\camera\probe-interferometer" + "\\"
+        try:
+            dev_name, self._attr_name = self.CameraToSubscribe.rsplit("/", 1)
+            self._camera_proxy = tango.DeviceProxy(dev_name)
+            exp = self._camera_proxy.read_attribute('ArchivingExperimentPath').value
+        except Exception as exc:
+            self.error_stream(f"Error reading camera ArchivingExperimentPath: {exc}")
+            exp = ''
+        if not exp:
+            self.warn_stream("No ArchivingExperimentPath in initializing, using today's date for the background folder")
+        self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\{exp or datetime.now().strftime('%Y%m%d')}\camera\probe-interferometer" + "\\"
         # self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\20261022\camera\probe-interferometer" + "\\"
 
         self.model = InterferometryModel()
@@ -465,9 +474,6 @@ class RealtimeInterferometry(ArchivingDevice):
             self.set_data_ready_event(name, True)
 
         try:
-            dev_name, self._attr_name = self.CameraToSubscribe.rsplit("/", 1)
-            self._camera_proxy = tango.DeviceProxy(dev_name)
-
             self._event_id = self._camera_proxy.subscribe_event(
                 self._attr_name,
                 tango.EventType.DATA_READY_EVENT,

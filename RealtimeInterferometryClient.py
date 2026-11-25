@@ -225,7 +225,8 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_density.setLabel('left', 'Density [cm^-3]')
         self.p_density.setLabel('bottom', 'z [mm]')
         self.p_density.getViewBox().invertX(True)
-        self.density_legend = self.p_density.addLegend()    # maybe: arg offset=(-10, 10)
+        self.density_legend = self.p_density.addLegend(colCount=2)
+        self.density_legend.anchor(itemPos=(0.5, 1), parentPos=(0.5, 1), offset=(0, -10))
         # Latest shot curve: thick, bright, drawn on top
         self.density_curve = pg.PlotDataItem(pen=pg.mkPen(color=(255, 90, 0, 255), width=3))
         self.density_curve.setZValue(100)
@@ -574,7 +575,9 @@ class InterferometryController:
             if hist_idx >= 0:
                 item = self._density_history[hist_idx]
                 curve.setData(x=item['z'], y=item['density'])
-                self._view.density_legend.addItem(curve, item['label'])
+                # Only legend oldest shot and latest shot bc legend gets too big
+                if idx == 0 or hist_idx == 0:   # first shown slot = oldest shot on screen
+                    self._view.density_legend.addItem(curve, item['label'])
             else:
                 curve.clear()
 
