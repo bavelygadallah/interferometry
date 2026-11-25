@@ -54,9 +54,9 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         top_bar.addWidget(self.channel_dropdown)
         top_bar.addSpacing(20)
 
-        top_bar.addWidget(QtWidgets.QLabel("Density History (0-20):"))
+        top_bar.addWidget(QtWidgets.QLabel("Density History (0-99):"))
         self.history_spinbox = QtWidgets.QSpinBox()
-        self.history_spinbox.setRange(0, 20)
+        self.history_spinbox.setRange(0, 99)
         self.history_spinbox.setValue(4)      # Default: 4 history + 1 live
         self.history_spinbox.setMinimumWidth(50)
         top_bar.addWidget(self.history_spinbox)
@@ -243,16 +243,17 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         for curve in self.history_curves:
             self.p_density.removeItem(curve)
         self.history_curves.clear()
-
+        lut = pg.colormap.get('viridis').getLookupTable(0.25, 0.9, nPts=max(count, 1), alpha=False) # used for color gradient
         # Create new
         for i in range(count):
-            # Recalculate alpha gradient that from 50 to 140
+            # Recalculate alpha gradient from 50 to 140
             if count > 1:
                 alpha = int(50 + (90 * i / (count - 1)))
             else:
                 alpha = 140
-            
-            curve = pg.PlotDataItem(pen=pg.mkPen(color=(150, 180, 210, alpha), width=1.3))
+
+            r, g, b = lut[i]
+            curve = pg.PlotDataItem(pen=pg.mkPen(color=(r, g, b, alpha), width=1.3))
             curve.setZValue(i)
             self.p_density.addItem(curve)
             self.history_curves.append(curve)
@@ -325,10 +326,10 @@ class InterferometryController:
     def __init__(self, view):
         self._view = view
         initial_history = self._view.history_spinbox.value()
-        self._density_history = deque(maxlen=initial_history + 1)   # {'shot_info': str, 'label': str, 'z': array, 'density': array}
+        self._density_history = deque(maxlen=100)   # {'shot_info': str, 'label': str, 'z': array, 'density': array}
         
         # Connect to the computational server
-        server_address = 'ettf/interferometry/plasma'
+        server_address = 'ettf/interferometry/plasma-density'
         self.tango_bridge = TangoReceiver(server_address)
         self.folder = self.tango_bridge.folder
         self.proxy = self.tango_bridge.proxy
@@ -363,6 +364,7 @@ class InterferometryController:
 
         QtWidgets.QApplication.instance().aboutToQuit.connect(
             lambda: [
+                self._write("Live", True),  # Server shouldn't stop archiving if gui closes on Pause
                 self.proxy.unsubscribe_event(self.tango_bridge.event_id),
                 self.proxy.unsubscribe_event(self.tango_bridge.bg_event_id),
                 self.proxy.unsubscribe_event(self.tango_bridge.busy_event_id)
@@ -634,13 +636,7 @@ class InterferometryController:
             )
 
     def history_changed(self, count):
-        new_history = deque(maxlen=count + 1)
-        # Copy over existing items. If reducing the size (e.g. 10 -> 2), 
-        # deque.extend automatically discards the oldest items and keeps the newest
-        new_history.extend(self._density_history)
-        self._density_history = new_history
-
-        # Update the view to add/remove the curve objects and plot again
+        # Storage is fixed at 100 shots; the spinbox only changes how many curves are shown
         self._view.set_history_count(count)
         self._redraw_density_history()
 

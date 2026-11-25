@@ -207,7 +207,7 @@ class RealtimeInterferometry(ArchivingDevice):
         # We have to change the internal attributes instead of just using the local variables because
         # methods from Single/MultiFileArchiver (geNewFilePath and Archive) work on those internal attributes.
         self._last_img = img_data
-        self._last_shot_info = f"Density Profile (Run: {run_no} | Shot: {shot_no} | Time: {img_time})"
+        self._last_shot_info = f"Run: {run_no} | Shot: {shot_no} | Time: {img_time}"
         with self._arch_lock:
             self._archShotNo = shot_no
             self._archRun = run_no
@@ -217,6 +217,7 @@ class RealtimeInterferometry(ArchivingDevice):
             elif not self._archExpPath:
                 # Fallback to today's date if camera has no ArchivingExperimentPath set
                 self._archExpPath = datetime.now().strftime("%Y%m%d")
+            self._data_folder = rf"Y:\project\agkarsch\Electrons_Cala\{self._archExpPath}\camera\probe-interferometer" + "\\"
         return img_data
 
     # --- ARCHIVING ---
@@ -382,7 +383,8 @@ class RealtimeInterferometry(ArchivingDevice):
         ArchivingDevice.init_device(self)
         self.set_change_event("ArchivingLastShotNoSaved", True, False)
         self.set_state(DevState.INIT)
-        self.AutoRegisterArchivingLastShotNoSaved = False
+        self.AutoRegisterArchivingLastShotNoSaved = False  # Set explicitly to False and we're calling self.RegisterShotEventComplete
+        # ourselves to overcome bug of pushing change_event that archiving is done before files are written.
         self._shotevent_set = False
 
         # meta-data init
@@ -469,7 +471,8 @@ class RealtimeInterferometry(ArchivingDevice):
             self._event_id = self._camera_proxy.subscribe_event(
                 self._attr_name,
                 tango.EventType.DATA_READY_EVENT,
-                self.image_callback
+                self.image_callback,
+                stateless=True
             )
             self.info_stream(f"Subscribed to {self.CameraToSubscribe}")
             self.set_state(DevState.ON)
