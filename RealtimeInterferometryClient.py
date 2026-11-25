@@ -5,6 +5,7 @@ from pyqtgraph.Qt import QtWidgets, QtCore
 from pathlib import Path
 from collections import deque
 import time
+import json
 import tango
 
 WINDOW_SIZE_X = 1600
@@ -326,7 +327,6 @@ class TangoReceiver(QtCore.QObject):
 class InterferometryController:
     def __init__(self, view):
         self._view = view
-        initial_history = self._view.history_spinbox.value()
         self._density_history = deque(maxlen=100)   # {'shot_info': str, 'label': str, 'z': array, 'density': array}
         
         # Connect to the computational server
@@ -424,6 +424,13 @@ class InterferometryController:
         self.update_fwhm_label()
         self.update_center_line()
         self.update_abel_label()
+
+        # Get the density history from the server so it survives GUI restarts
+        for entry in json.loads(read('DensityHistory')):
+            label = entry['shot_info'].split('|')[1].strip() if '|' in entry['shot_info'] else entry['shot_info']
+            self._density_history.append({'shot_info': entry['shot_info'], 'label': label,
+                                          'z': np.array(entry['z']), 'density': np.array(entry['density'])})
+        self._redraw_density_history()
 
     # --- WRITING TO SERVER ---
     def live_button_toggled(self, live):
@@ -672,8 +679,8 @@ class InterferometryController:
         entry = {
             'shot_info': shot_info,
             'label': short_label,
-            'z': outputs['z_axis'].copy(),
-            'density': outputs['density_1d'].copy()
+            'z': outputs['z_axis'],
+            'density': outputs['density_1d']
         }
         # If same shot (ROI changed in pause mode), update the latest entry in-place, else append new shot
         if len(self._density_history) > 0 and self._density_history[-1]['shot_info'] == shot_info:

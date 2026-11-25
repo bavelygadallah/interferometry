@@ -30,6 +30,8 @@ from ArchivingDevice import ArchivingDevice
 import helpers as hp
 from model import InterferometryModel
 import numpy as np
+import json
+from collections import deque
 import traceback
 import threading
 from datetime import datetime
@@ -82,6 +84,15 @@ class RealtimeInterferometry(ArchivingDevice):
             self.output_data['phase_1d'] = outputs['phase_1d']
             self.output_data['density_1d'] = outputs['density_1d']
             self.output_data['shot_info'] = self._last_shot_info
+
+            entry = (self._last_shot_info, outputs['z'].copy(), outputs['density_1d'].copy())  # copy is necessary: 
+            # density_1d is a row view of the full 2D n_e_data array; without the copy, 100 stored rows would keep 100 full 2D arrays.
+
+            # If same shot (ROI changed in pause mode), update the latest entry in-place, else append new shot
+            if self._density_history and self._density_history[-1][0] == entry[0]:
+                self._density_history[-1] = entry
+            else:
+                self._density_history.append(entry)
     
             for name in ("PhaseMap", "AbelROI_Image", "Z_Axis", "Phase_1D", "Density_1D", 'ShotInfo'):
                 self.push_data_ready_event(name, shot)
@@ -357,6 +368,7 @@ class RealtimeInterferometry(ArchivingDevice):
     Z_Axis = attribute(dtype=('float32',), max_dim_x=4000)
     Phase_1D = attribute(dtype=('float32',), max_dim_x=4000)
     Density_1D = attribute(dtype=('float32',), max_dim_x=4000)
+    DensityHistory = attribute(dtype=('str'))
 
     # --- I/O ---
     CropX = attribute(dtype='int', access=AttrWriteType.READ_WRITE)
@@ -434,6 +446,7 @@ class RealtimeInterferometry(ArchivingDevice):
             'bg_peak': np.array([0, 0], dtype=int),
             'shot_info': self._last_shot_info
         }
+        self._density_history = deque(maxlen=100)   # (shot_info, z, density) of the last 100 shots
 
         self._param_lock = threading.Lock()
         self._calc_lock = threading.Lock()
@@ -575,6 +588,13 @@ class RealtimeInterferometry(ArchivingDevice):
 
     def read_Density_1D(self):
         return self.output_data['density_1d']
+
+    def read_DensityHistory(self):
+        # dict changed to str to be able to be carried through tango
+        return json.dumps([
+            {'shot_info': s, 'z': z.tolist(), 'density': d.tolist()}
+            for s, z, d in list(self._density_history)
+        ])  # list() snapshots the deque so a shot arriving mid-read can't change it
 
     def read_BackgroundImage(self):
         return self.output_data['bg_img']
