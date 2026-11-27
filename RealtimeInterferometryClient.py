@@ -230,10 +230,8 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.p_density.setLabel('left', 'Density [cm^-3]')
         self.p_density.setLabel('bottom', 'z [mm]')
         self.p_density.getViewBox().invertX(True)
-        self.density_legend = self.p_density.addLegend(colCount=2)
-        self.density_legend.anchor(itemPos=(0.5, 1), parentPos=(0.5, 1), offset=(0, -10))
         # Latest shot curve: thick, bright, drawn on top
-        self.density_curve = pg.PlotDataItem(pen=pg.mkPen(color=(255, 90, 0, 255), width=3))
+        self.density_curve = pg.PlotDataItem(pen=pg.mkPen(color=(31, 119, 180), width=3))
         self.density_curve.setZValue(100)
         self.p_density.addItem(self.density_curve)
         # Historical curves
@@ -249,17 +247,10 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         for curve in self.history_curves:
             self.p_density.removeItem(curve)
         self.history_curves.clear()
-        lut = pg.colormap.get('viridis').getLookupTable(0.25, 0.9, nPts=max(count, 1), alpha=False) # used for color gradient
         # Create new
         for i in range(count):
-            # Recalculate alpha gradient from 50 to 140
-            if count > 1:
-                alpha = int(50 + (90 * i / (count - 1)))
-            else:
-                alpha = 140
-
-            r, g, b = lut[i]
-            curve = pg.PlotDataItem(pen=pg.mkPen(color=(r, g, b, alpha), width=1.3))
+            v = int(255 * (i + 1) / count)    # oldest -> newest: dark grey -> white
+            curve = pg.PlotDataItem(pen=pg.mkPen(color=(v, v, v), width=1.3))
             curve.setZValue(i)
             self.p_density.addItem(curve)
             self.history_curves.append(curve)
@@ -574,7 +565,6 @@ class InterferometryController:
             print(f"Writing multiple attributes failed: {e.args[0].desc}")
 
     def _redraw_density_history(self):
-        self._view.density_legend.clear()
         # check if density_history is populated first, otherwise latest below will give IndexError
         # this would happen if user changed spinbox bfr there are any density plots
         if not self._density_history:
@@ -588,16 +578,12 @@ class InterferometryController:
             if hist_idx >= 0:
                 item = self._density_history[hist_idx]
                 curve.setData(x=item['z'], y=item['density'])
-                # Only legend oldest shot and latest shot bc legend gets too big
-                if idx == 0 or hist_idx == 0:   # first shown slot = oldest shot on screen
-                    self._view.density_legend.addItem(curve, item['label'])
             else:
                 curve.clear()
 
         # Plot latest shot on top
         latest = self._density_history[-1]
         self._view.density_curve.setData(x=latest['z'], y=latest['density'])
-        self._view.density_legend.addItem(self._view.density_curve, f"★ {latest['label']}")
 
     # --- GUI IMMEDIATE CHANGES ---
     def update_center_line(self):

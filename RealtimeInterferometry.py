@@ -464,7 +464,7 @@ class RealtimeInterferometry(ArchivingDevice):
             self._camera_proxy = tango.DeviceProxy(dev_name)
             exp = self._camera_proxy.read_attribute('ArchivingExperimentPath').value
         except Exception as exc:
-            self.error_stream(f"Error reading camera ArchivingExperimentPath: {exc}")
+            self.error_stream(f"Error reading camera attributes: {exc}")
             exp = ''
         if not exp:
             self.warn_stream("No ArchivingExperimentPath in initializing, using today's date for the background folder")
