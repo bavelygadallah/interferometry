@@ -1,7 +1,8 @@
 import sys
+import ctypes
 import numpy as np
 import pyqtgraph as pg
-from pyqtgraph.Qt import QtWidgets, QtCore
+from pyqtgraph.Qt import QtWidgets, QtCore, QtGui
 from pathlib import Path
 from collections import deque
 import time
@@ -10,9 +11,12 @@ import tango
 
 WINDOW_SIZE_X = 1600
 WINDOW_SIZE_Y = 800
+PROD_IMAGE = r"C:\tango-root\tangolib\tango-logos\production-png\RealtimeInterferometry.png"
 pg.setConfigOptions(imageAxisOrder='row-major')
 
-# TODO: NaN and cutting edges
+# Windows Icon
+myappid = 'lmucala.interferometry'
+ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
 
 # --- VIEW ---
 class RunComboBox(QtWidgets.QComboBox):
@@ -147,7 +151,7 @@ class InterferometryWindow(QtWidgets.QMainWindow):
         self.fwhm_label.setScale(1.2)
 
         # Tilt-Corrected Phase Map
-        self.p_phase = self.glw.addPlot(row=0, col=2, title="Tilt-Corrected Phase Map (With Abel Bounds ROI)")
+        self.p_phase = self.glw.addPlot(row=0, col=2, title="Tilt-Corrected Phase Map (W/ Abel Bounds)")
         self.phase_img = pg.ImageItem()
         self.phase_img.setLookupTable(cmap_seismic.getLookupTable())
         self.p_phase.addItem(self.phase_img)
@@ -431,6 +435,8 @@ class InterferometryController:
             self._density_history.append({'shot_info': entry['shot_info'], 'label': label,
                                           'z': np.array(entry['z']), 'density': np.array(entry['density'])})
         self._redraw_density_history()
+        # We only read density history on init and we build it manually in gui so reading the full 100 deque isn't done
+        # on every shot, which is compute consuming.
 
     # --- WRITING TO SERVER ---
     def live_button_toggled(self, live):
@@ -734,6 +740,7 @@ class InterferometryController:
 
 def main():
     app = QtWidgets.QApplication(sys.argv)
+    app.setWindowIcon(QtGui.QIcon(PROD_IMAGE))
     window = InterferometryWindow() 
     window.show()
 
