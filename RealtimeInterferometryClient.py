@@ -107,7 +107,10 @@ class InterferometryWindow(QtWidgets.QMainWindow):
             pen=pg.mkPen('y', width=2), 
             hoverPen=pg.mkPen('g', width=3), 
             movable=False,
-            maxBounds=QtCore.QRectF(0, 0, 1800, 900)
+            maxBounds=QtCore.QRectF(0, 0, 1800, 900),
+            translateSnap=True, # make ROIs move in int pixels bc what's sent to server is int (server slices arrays with these 
+            # read/written attributes, hence we must have dtype='int')
+            scaleSnap=True
         )
         self.p_backg_mean.addItem(self.rect_roi)
         h1 = self.rect_roi.addScaleHandle([1, 0], [0, 1])
@@ -272,7 +275,9 @@ class TangoReceiver(QtCore.QObject):
         super().__init__()  # We are inheriting and calling super() bc pyqtsig only works inside an initialized QObject
         self.proxy = tango.DeviceProxy(device_address)
         self.folder = self.proxy.read_attribute("DataFolder").value
-        self.s_pix_mm = self.proxy.read_attribute("PixelSize").value
+        self.s_pix_mm = self.proxy.read_attribute("PixelSize").value    # Read the conversion factor and do the conversion here
+        # bc labels update on dragging, and server only receives the values on sigRegionChangeFinished; taking server-converted 
+        # values would mean a write and read round trip per mouse move, and the labels would lag behind the box.
         self.event_id = self.proxy.subscribe_event(
             "PhaseMap", # whichever event doesn't matter, they're all (e.g. Phase_1D, Density_1D, etc.) emitted at the same time.
             tango.EventType.DATA_READY_EVENT,
@@ -601,7 +606,8 @@ class InterferometryController:
         roi_pos = self._view.abel_roi.pos()
         roi_size = self._view.abel_roi.size()
         x1, x2 = roi_pos.x(), roi_pos.x() + roi_size.x()
-        y1, y2 = roi_pos.y(), roi_pos.y() + roi_size.y()
+        chw = max(1, int(roi_size.y() / 2))     # same half width write_abel_bounds sends
+        y1, y2 = roi_pos.y(), roi_pos.y() + 2 * chw
         self._view.abel_label.setText(
             f"Abel x: {x1 * self.s_pix_mm:.2f} - {x2 * self.s_pix_mm:.2f} mm\n"
             f"Abel y: {y1 * self.s_pix_mm:.2f} - {y2 * self.s_pix_mm:.2f} mm"
