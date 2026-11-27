@@ -99,6 +99,29 @@ class RealtimeInterferometry(ArchivingDevice):
 
             # Start archiving thread
             if archive and self._shotevent_set:
+                s = self.read_PixelSize()
+                mm = lambda px: f"{px * s}"
+                with self._param_lock:
+                    h_full = self._bg_mean_full.shape[0]
+                    meta_values = [     # immutables collected in a list so subsequent calcs won't change what's passed in archive_worker
+                    self.dev_state(),
+                    self._bg_run,
+                    mm(self._crop_x),
+                    mm(h_full - self._crop_y - self._crop_h),   # _crop_y from bottom edge, like the GUI
+                    mm(self._crop_w),
+                    mm(self._crop_h),
+                    self._fwhm,                                 # stays px (FFT bins), like the GUI label
+                    mm(self._crop_h - laser_line),              # = gui "Laser line"
+                    mm(ch_half_width),
+                    mm(mask_x1),
+                    mm(mask_x2),
+                    upper,
+                    s
+                ]
+                self._start_archive_worker(outputs['z'], outputs['density_1d'], meta_values)
+                self._shotevent_set = False
+
+            if archive and self._shotevent_set:
                 with self._param_lock:   
                     meta_values = [     # immutables collected in a list so subsequent calcs won't change what's passed in archive_worker
                     self.dev_state(),
@@ -402,18 +425,19 @@ class RealtimeInterferometry(ArchivingDevice):
 
         # meta-data init
         columns = [
-            'State',
+            'State', 
             'BackgroundRun',
-            'CropX',
-            'CropY',
-            'CropW',
-            'CropH',
-            'FWHM',
-            'LaserLine',
-            'ChannelHalfWidth',
-            'AbelMaskX1',
-            'AbelMaskX2',
+            'CropX [mm]', 
+            'CropY [mm]', 
+            'CropW [mm]', 
+            'CropH [mm]',
+            'FWHM [px]', 
+            'LaserLine [mm]', 
+            'ChannelHalfWidth [mm]',
+            'AbelMaskX1 [mm]', 
+            'AbelMaskX2 [mm]', 
             'UpperChannel',
+            'PixelSize [mm/px]', 
             'DensityFileName'
         ]
         self._singleArchiver = SingleFileArchiver(self, columns)
