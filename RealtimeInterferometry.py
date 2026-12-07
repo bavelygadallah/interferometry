@@ -100,7 +100,7 @@ class RealtimeInterferometry(ArchivingDevice):
             # Start archiving thread
             if archive and self._shotevent_set:
                 s = self.read_PixelSize()
-                mm = lambda px: f"{px * s:.2f}"                 # same rounding as the GUI labels
+                mm = lambda px: f"{px * s:.6f}"                 # same rounding as the GUI labels
                 with self._param_lock:
                     h_full = self._bg_mean_full.shape[0]
                     meta_values = [     # immutables collected in a list so subsequent calcs won't change what's passed in archive_worker
@@ -110,8 +110,8 @@ class RealtimeInterferometry(ArchivingDevice):
                     mm(h_full - self._crop_y - self._crop_h),   # _crop_y from bottom edge, like the GUI
                     mm(self._crop_w),
                     mm(self._crop_h),
-                    f"{self._fwhm:.2f}",                        # stays px (FFT bins), like the GUI label
-                    mm(self._crop_h - laser_line),              # = gui "Laser line"
+                    f"{self._fwhm:.6f}",    # stays px (FFT bins), like the GUI label
+                    mm(self._crop_h - laser_line),  # = gui "Laser line"
                     mm(ch_half_width),
                     mm(mask_x1),
                     mm(mask_x2),
